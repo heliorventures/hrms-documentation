@@ -3,6 +3,7 @@ import {fileURLToPath} from 'node:url';
 import path from 'node:path';
 import {createHash} from 'node:crypto';
 import {shareCompanyServices} from './shared-services.mjs';
+import {applyLifecycleHealth} from './lifecycle-health.mjs';
 import {privateActivation,startupScope,activeCompose} from './startup-scope.mjs';
 
 const tenantServices = {employee:4013, leave:4014, attendance:4015, payroll:4016, tax:4017,
@@ -135,6 +136,7 @@ export function render(input) {
   services['private-operator-audit']={...worker('private-operator-audit','private/worker'),networks:['organization'],environment:{NODE_EXTRA_CA_CERTS:'/run/secrets/clickhouse-ca.crt',PRIVATE_EVENT_BINDING_FILE:'/etc/organization/operator-audit-binding.json',KABIPAY_PRIVATE_EVENT_KEYS_FILE:'/run/secrets/keys.json'}};
   files['required-tenants.txt']=c.companies.map(v=>v.id).sort().join(',')+'\n';
   shareCompanyServices(c,files,services,networks,tenantServices,commandServices,publicRoutes);
+  applyLifecycleHealth(services,tenantServices);
   const scope=startupScope(c.companies,c.privateHistoryCompanyIds,services);
   files['startup-services.txt']=scope.active.join('\n')+'\n';
   const composition={name:'apps',services,networks};

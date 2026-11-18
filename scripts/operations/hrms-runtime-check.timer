@@ -1,0 +1,11 @@
+[Unit]
+Description=Check HRMS after boot and every minute
+
+[Timer]
+OnBootSec=45s
+OnUnitActiveSec=60s
+RandomizedDelaySec=5s
+Unit=hrms-runtime-check.service
+
+[Install]
+WantedBy=timers.target

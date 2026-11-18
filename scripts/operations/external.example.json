@@ -1,0 +1,1 @@
+{"version":1,"timeoutSeconds":5,"checks":[{"name":"company-health","url":"https://company.example.com/healthz","expectedStatus":200},{"name":"company-lookup","url":"https://company.example.com/auth/client/tenants/company","expectedStatus":200}]}

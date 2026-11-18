@@ -1,0 +1,19 @@
+[Unit]
+Description=Read-only HRMS database identity and boot availability check
+After=docker.service network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=root
+Environment=PATH=/usr/bin:/bin
+ExecStart=/usr/bin/python3 /opt/hrms-monitor/check_runtime.py --mode host --config /etc/hrms-monitor/host.json
+SuccessExitStatus=3
+TimeoutStartSec=45
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+
+# Connect the operator's existing monitoring agent to failures and missed runs.
+# This service deliberately has no start/restart/repair command.
