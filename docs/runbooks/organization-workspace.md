@@ -4,6 +4,41 @@ Current architecture: [interactive HTML and database relationships](../architect
 
 ## User flow
 
+### Separate work, setup and personal access pages
+
+The Organization page split is prepared on `feat/organization-email-20261123` in an isolated worktree. It has not been deployed. It does not change source-company permissions, organization grants or business policies.
+
+- `/organization-workspace`: Approvals, My team, Company progress, Payroll, HR administration and History, according to current business capabilities.
+- `/organization-settings`: Companies, Roles, Access assignments, Reporting relationships, Directory and Activity, according to current metadata authority.
+- `/organization-access`: personal verified identity and company invitations. Identity linking does not require metadata administration; company invitation acceptance still requires the current company administrator authority and server proof.
+
+Use the `organization`, `company` and `section` query parameters for deep links. IDs and section choices are resolved against current server access. Legacy Administration links redirect to Settings. Unknown/forbidden sections never mount their protected data components. Settings navigation is discovered from server-confirmed metadata flags for the exact source/principal/authorization state; after a fresh login, open Workspace to discover the Settings link. Direct Settings URLs independently revalidate authority.
+
+| Existing operation | New destination | Authority retained | Local coverage |
+| --- | --- | --- | --- |
+| Inbox; leave/timesheet details and decisions; appraisal detail/submission | Workspace / Approvals | Exact domain capability, current workflow eligibility, source version, employee/company scope and self-approval checks | WorkspaceShell, OrganizationSession, organizationPages.acceptance, existing command/resource tests |
+| Team list/detail; employee-visible feedback | Workspace / My team | `employee:read`, review or `feedback:write` for the operation | organizationTasks, existing manager resource/command tests |
+| Company progress summaries | Workspace / Company progress | `analytics:read`, current authorized reporting scope | organizationPageModel, existing reporting tests |
+| Payroll collection/detail; draft/finalization jobs and status/cancel | Workspace / Payroll | Explicit selected company and `payroll:manage`; existing financial/job guards | WorkspaceShell, existing payroll/resource/command tests |
+| Employee list/detail/create/update/employment/login provisioning | Workspace / HR administration / Employees | Current `employee:manage`, source ALL scope and operation safeguards | Existing HR model/employee form/command tests |
+| Account list/create/update/access/role assignment | Workspace / HR administration / Accounts | Current `role:manage` and source scope | Existing account model/form/command tests |
+| Workflow definitions/activation | Workspace / HR administration / Workflows | `workflow:manage`; existing versions and validation | Existing workflow/command tests |
+| Separation initiation/detail/reject/cancel/clearance | Workspace / HR administration / Separations | Existing `onboarding:manage` and separate financial authority | Existing separation/command tests |
+| History query and export | Workspace / History | `history:read`; independent `history:export` | organizationTasks, existing history/reporting tests |
+| Invite company; membership install/suspend/resume/detach and source confirmation | Settings / Companies | Existing `canManage`; original command/version/lifecycle guards | SettingsPage, organizationCompanyLifecycle, organizationCommand |
+| Role catalog/definitions/create/edit capabilities | Settings / Roles | Manage for editing; manage or delegate for role summaries | SettingsPage; delegate never mounts the editor/catalog |
+| Role binding create/revoke/install/activation | Settings / Access assignments | Existing `canDelegate`, anti-self-grant and expected versions | SettingsPage, organizationPages.acceptance, original binding/command tests |
+| Reporting proposal/replacement/end/install | Settings / Reporting relationships | Existing `canManage`, graph and effective-date guards | Existing relationship/command tests; section permission tests |
+| Verified directory and synchronization | Settings / Directory | Existing manage/delegate read and manage write distinctions | SettingsPage and original directory components |
+| Configuration audit activity | Settings / Activity | Existing `canManage`; coverage remains NOT_ATTESTED | Settings section gate and original audit component |
+| Invitation listing/acceptance | My organization access | Authenticated source company plus current `role:manage` ALL and server recipient/version proof | OrganizationAccessPage |
+| Register/revoke verified source identity | My organization access | Existing authenticated source-account proof; explicit unlink confirmation | OrganizationAccessPage |
+| Pending command discovery/check/retry/cancel | Workspace and Settings journal | Same command ID, expected version, source authority and receipt; recovered entries are status-only | useOrganizationCommands, organizationPages.acceptance, existing pending/transport tests |
+
+Acceptance uses real route/session/query/journal components with fixture network boundaries. It covers metadata-only, delegate-only and manager-only users, late source responses, revoked settings authority, browser Back, legacy links and recovery after route remount without command execution. Component tests do not prove a browser layout or production operation.
+
+Before a rollout, review responsive/light/dark layouts and keyboard navigation in a local browser. After an approved rollout, check the same three destinations using existing authorized accounts. Do not approve requests, finalize payroll, add memberships or change grants solely to verify navigation.
+
 1. HR signs in to the company that employs them. Ordinary local HR permissions continue to apply only there.
 2. An explicitly granted organization administrator opens **Organization workspace** in that same session. Organization configuration rights and company business rights are separate capabilities; payroll needs its own explicit target-company grant.
 3. The operator bootstraps the first organization after ownership review. HR invites other companies; an authorized account from each company accepts. HR installs each company fence and synchronizes its directory. An accepted invitation alone does not enable business commands.

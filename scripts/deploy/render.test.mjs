@@ -8,6 +8,44 @@ const fixture=JSON.parse(readFileSync(new URL('../../deploy/hrms/manifest.exampl
 const signingServices=['employee','leave','attendance','payroll','tax','benefits','expense','recruitment','performance','lms','succession','compensation','assets','grievance','workflow','notification','analytics','survey'];
 const signingIds=()=>Object.fromEntries(signingServices.map(name=>[name,`shared-${name}-v1`]));
 
+test('email_key_only_notification_mount and private routes have fixed company ownership',()=>{
+  const files=render({...structuredClone(fixture),emailRuntimeEnabled:true});
+  const {services}=JSON.parse(files['compose.json']);
+  const readers=Object.entries(services).filter(([,service])=>service.volumes?.some(v=>v.target==='/run/email/keyring.json'));
+  assert.deepEqual(readers.map(([name])=>name),['shared-notification']);
+  const notification=services['shared-notification'];
+  assert.equal(notification.environment.KABIPAY_EMAIL_WORKER_ENABLED,'true');
+  assert(notification.volumes.some(v=>v.target==='/run/email/keyring.json'&&v.read_only&&v.bind.create_host_path===false));
+  assert.equal(notification.environment.KABIPAY_EMAIL_KEYRING_FILE,'/run/email/keyring.json');
+  assert.equal(notification.environment.KABIPAY_EMAIL_ROUTES_FILE,'/run/email/routes.json');
+  const routes=JSON.parse(files['config/email/routes.json']);
+  assert.equal(routes.version,1);
+  assert.deepEqual(routes.companies.map(c=>c.tenant_id),fixture.companies.map(c=>c.id));
+  for(const company of fixture.companies){
+    const entry=routes.companies.find(c=>c.tenant_id===company.id);
+    assert.equal(entry.domains.length,7);
+    assert(entry.domains.every(d=>new URL(d.origin).hostname===`source-${company.slug}`));
+    assert.match(files['caddy/shared-source.caddy'],/handle \/internal\/email\/eligibility/);
+  }
+  assert(!files['caddy/company-sites.caddy'].includes('handle /internal/email'));
+});
+
+test('email_disabled_default leaves keys and private email listeners unpublished',()=>{
+  const files=render(fixture),{services}=JSON.parse(files['compose.json']);
+  assert.equal(services['shared-notification'].environment.KABIPAY_EMAIL_WORKER_ENABLED,'false');
+  assert(!services['shared-notification'].volumes.some(v=>v.target.startsWith('/run/email/')));
+  assert.equal(files['config/email/routes.json'],undefined);
+  assert(!files['caddy/shared-source.caddy'].includes('handle /internal/email/'));
+});
+
+test('email manifest accepts only a runtime switch, never secret values',()=>{
+  for(const extra of [{emailRuntimeEnabled:'yes'},{emailKeyring:{password:'DO_NOT_RENDER'}},{smtpPassword:'DO_NOT_RENDER'},{emailRuntimeEnabled:true,emailSettings:{credential:'DO_NOT_RENDER'}}]){
+    assert.throws(()=>render({...structuredClone(fixture),...extra}),/email|secret/i);
+  }
+  const files=render({...structuredClone(fixture),emailRuntimeEnabled:true});
+  assert(!Object.values(files).some(v=>v.includes('credential_cipher')||v.includes('key_b64')||v.includes('DO_NOT_RENDER')));
+});
+
 test('organization runtime reporting and archive configuration has one explicit purpose file',()=>{
   const {services}=JSON.parse(render(fixture)['compose.json']);
   const extra=`${fixture.appDir}/env/organization-runtime.env`;

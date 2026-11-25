@@ -5,6 +5,7 @@ import {createHash} from 'node:crypto';
 import {shareCompanyServices} from './shared-services.mjs';
 import {applyLifecycleHealth} from './lifecycle-health.mjs';
 import {privateActivation,startupScope,activeCompose} from './startup-scope.mjs';
+import {applyTenantEmail} from './tenant-email.mjs';
 
 const tenantServices = {employee:4013, leave:4014, attendance:4015, payroll:4016, tax:4017,
   benefits:4018, expense:4019, recruitment:4020, performance:4021, lms:4022, succession:4023,
@@ -19,6 +20,8 @@ function safePath(value) { required(typeof value==='string' && /^\/[a-zA-Z0-9_./
 
 export function validate(config) {
   required(config && config.version===1 && config.mode==='organization' && config.applicationLayout==='shared', 'This release requires the shared company layout; use previous artifacts for rollback');
+  required(config.emailRuntimeEnabled===undefined||typeof config.emailRuntimeEnabled==='boolean','Email runtime switch must be boolean');
+  required(!Object.keys(config).some(key=>/email|smtp|password|credential|keyring/i.test(key)&&key!=='emailRuntimeEnabled'),'Email secret/configuration values do not belong in the public manifest');
   required(/^[a-zA-Z0-9_.-]+$/.test(config.tag??''), 'Invalid image tag');
   const appDir=safePath(config.appDir??'/opt/apps/hrms');
   const platformDir=safePath(config.platformDir??'/opt/apps');
@@ -39,6 +42,7 @@ export function validate(config) {
     'Shared application database pools exceed the declared connection budget');
   const ids=new Set(), slugs=new Set(), kids=new Set(), hosts=new Set([config.publicHost,config.apiHost??config.publicHost]), storage=[];
   for(const c of config.companies) {
+    required(!Object.keys(c).some(key=>/email|smtp|password|credential|keyring/i.test(key)),'Company email secrets do not belong in the public manifest');
     required(uuidPattern.test(c.id??'') && !ids.has(c.id), 'Invalid/duplicate company UUID'); ids.add(c.id);
     required(/^[A-Za-z0-9_.-]{1,100}$/.test(c.clientJwtKeyId??'')&&!kids.has(c.clientJwtKeyId),'Explicit unique company client JWT key ID is required');kids.add(c.clientJwtKeyId);
     required(/^[a-z][a-z0-9-]{0,30}$/.test(c.slug??'') && !slugs.has(c.slug), 'Invalid/duplicate company slug'); slugs.add(c.slug);
@@ -54,7 +58,7 @@ export function validate(config) {
     storage.push(tenantFiles);
   }
   const privateHistoryCompanyIds=privateActivation(config.companies,config.privateHistoryCompanyIds);
-  return {...config,privateHistoryCompanyIds,appDir,platformDir,appNetwork:network,apiHost:config.apiHost??config.publicHost};
+  return {...config,emailRuntimeEnabled:config.emailRuntimeEnabled??false,privateHistoryCompanyIds,appDir,platformDir,appNetwork:network,apiHost:config.apiHost??config.publicHost};
 }
 
 // One route grammar with an explicit operator or bound company plane.
@@ -136,6 +140,7 @@ export function render(input) {
   services['private-operator-audit']={...worker('private-operator-audit','private/worker'),networks:['organization'],environment:{NODE_EXTRA_CA_CERTS:'/run/secrets/clickhouse-ca.crt',PRIVATE_EVENT_BINDING_FILE:'/etc/organization/operator-audit-binding.json',KABIPAY_PRIVATE_EVENT_KEYS_FILE:'/run/secrets/keys.json'}};
   files['required-tenants.txt']=c.companies.map(v=>v.id).sort().join(',')+'\n';
   shareCompanyServices(c,files,services,networks,tenantServices,commandServices,publicRoutes);
+  applyTenantEmail(c,files,services);
   applyLifecycleHealth(services,tenantServices);
   const scope=startupScope(c.companies,c.privateHistoryCompanyIds,services);
   files['startup-services.txt']=scope.active.join('\n')+'\n';
