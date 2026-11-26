@@ -132,6 +132,14 @@ if [ "$validate_apps" = 1 ]; then
             [[ "$id" =~ ^[a-f0-9]{12,64}$ ]] || { echo 'Ambiguous selected service container.' >&2; exit 1; }
             state="$(docker inspect --format '{{.State.Status}}|{{.Image}}' "$id")"
             [ "$state" = "running|${expected_images[$service]}" ] || missing=1
+            # Liveness must pass when the selected image has a Docker check.
+            # Workers without a check still require separate CDC/progress acceptance.
+            health="$(docker inspect --format '{{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}' "$id")"
+            case "$health" in
+                healthy|none) ;;
+                starting|unhealthy) missing=1 ;;
+                *) echo 'Selected service health state is invalid.' >&2; exit 1 ;;
+            esac
         done
         check_inactive_workers
         [ "$missing" = 0 ] && break
@@ -146,5 +154,5 @@ if [ "$validate_apps" = 1 ]; then
             bash "$app_dir/scripts/reconcile-env.sh" "$app_dir" "$tag" --check-finance-container "$config_file" "$id"
         done
     done < "$app_dir/finance-checks.txt"
-    echo 'HRMS containers running. Complete public health, identity, source, CDC and restore acceptance from the runbook.'
+    echo 'HRMS containers running; configured Docker healthchecks passed. Complete public health, identity, source, CDC and restore acceptance from the runbook.'
 fi

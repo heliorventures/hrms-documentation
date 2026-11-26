@@ -25,7 +25,11 @@ docker() {
   return 0
  fi
  if [ "$1" = inspect ]; then
-  if [ "$TEST_MODE" = wrong-image ]; then printf 'running|sha256:%064d\n' 0; else printf 'running|sha256:%s\n' "$TEST_IMAGE"; fi
+  case "$*" in
+   *State.Health*)
+    if [ "$TEST_MODE" = unhealthy ]; then printf 'unhealthy\n'; elif [ "$TEST_MODE" = starting ]; then printf 'starting\n'; else printf 'healthy\n'; fi;;
+   *) if [ "$TEST_MODE" = wrong-image ]; then printf 'running|sha256:%064d\n' 0; else printf 'running|sha256:%s\n' "$TEST_IMAGE"; fi;;
+  esac
   return 0
  fi
  if [ "$1" = compose ]; then
@@ -41,15 +45,18 @@ sleep() { return 99; }
 export -f docker sleep
 bash "$TEST_SCRIPT" "$TEST_ROOT" "$TEST_ROOT/images" "$TEST_TAG" 0 1 1 organization
 `;
-  const r=spawnSync(process.platform==='win32'?'C:/Program Files/Git/bin/bash.exe':'bash',['--noprofile','--norc','-s'],{input:shell,encoding:'utf8',timeout:60000,windowsHide:true,env:{...process.env,MSYS_NO_PATHCONV:'1',TEST_ROOT:posix(dir),TEST_SCRIPT:posix(path.join(root,'release.sh')),TEST_TAG:c.tag,TEST_MODE:mode,TEST_IMAGE:'a'.repeat(64)}});assert.ifError(r.error);
+  const r=spawnSync(process.platform==='win32'?'C:/Program Files/Git/bin/bash.exe':'bash',['--noprofile','--norc','-s'],{input:shell,encoding:'utf8',timeout:60000,windowsHide:true,env:{...process.env,MSYS_NO_PATHCONV:'1',TEST_ROOT:posix(dir),TEST_SCRIPT:posix(process.env.HRMS_RELEASE_TEST_SCRIPT??path.join(root,'release.sh')),TEST_TAG:c.tag,TEST_MODE:mode,TEST_IMAGE:'a'.repeat(64)}});assert.ifError(r.error);
   if(mode==='inactive'){assert.notEqual(r.status,0);assert.match(r.stderr,/inactive private worker/);assert(!fs.existsSync(path.join(dir,'started-args')));return;}
   if(mode==='ui-disabled'){assert.notEqual(r.status,0);assert.match(r.stderr,/organization workspace/);assert(!fs.existsSync(path.join(dir,'started-args')));return;}
   const args=fs.readFileSync(path.join(dir,'started-args'),'utf8').trim().split('\n');assert.deepEqual(args.slice(args.indexOf('never')+1),scope.active);assert(args.includes('--no-deps'));assert(!args.some(v=>scope.inactive.includes(v)));
   const validated=fs.readFileSync(path.join(dir,'validated'),'utf8').trim().split('\n');assert.deepEqual(validated,scope.active);
-  if(mode==='wrong-image'){assert.notEqual(r.status,0);assert.doesNotMatch(r.stdout,/HRMS containers running/)}else{assert.equal(r.status,0,r.stderr);assert.match(r.stdout,/HRMS containers running/)}
+  if(['wrong-image','unhealthy','starting'].includes(mode)){assert.notEqual(r.status,0);assert.doesNotMatch(r.stdout,/HRMS containers running/)}else{assert.equal(r.status,0,r.stderr);assert.match(r.stdout,/HRMS containers running/)}
  }finally{assert.equal(path.dirname(fs.realpathSync(dir)),fs.realpathSync(os.tmpdir()));assert.match(path.basename(dir),/^hrms-startup-/);fs.rmSync(dir,{recursive:true,force:true})}
 }
 test('native release starts and validates exactly 45 selected services, retains five file roots',()=>run('success'));
 test('running inactive worker blocks before any application startup',()=>run('inactive'));
 test('running selected service on wrong image cannot pass readiness',()=>run('wrong-image'));
 test('organization release refuses a saved UI image compiled without its workspace',()=>run('ui-disabled'));
+
+test('running containers with an unhealthy Docker healthcheck cannot pass release validation',()=>run('unhealthy'));
+test('running containers still starting their Docker healthcheck cannot pass release validation',()=>run('starting'));

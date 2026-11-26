@@ -2,6 +2,14 @@
 
 These commands use the existing deployment entry points. Application release and database operations remain separate. Do not run the examples unchanged: paths, tenant IDs, hosts, roles and configuration must match the reviewed environment. No command below automatically stops writers, switches the registry, changes PostgreSQL server settings or installs Kafka/ClickHouse.
 
+Before application rollout, complete the independent infrastructure acceptance
+in `hrms-kafka/DEPLOYMENT.md` and `hrms-clickhouse/README.md`: review resolved
+resource budgets, verified TLS readiness, every required connector task and
+source progress. During application validation, a running selected container
+must also pass its configured Docker healthcheck. Workers without a healthcheck
+still require the independent CDC/source-progress checks; a successful process
+inventory does not establish event-pipeline health.
+
 ## PostgreSQL private network persistence
 
 Company CDC uses a separate private source network per company. The shared
