@@ -1,0 +1,20 @@
+{
+  "version": 1,
+  "timeoutSeconds": 5,
+  "deadlineSeconds": 35,
+  "coverageIntervalSeconds": 300,
+  "postgresContainer": "postgres",
+  "stateDirectory": "/var/lib/hrms-monitor",
+  "diskPath": "/var/lib/docker",
+  "inventorySha256": "0000000000000000000000000000000000000000000000000000000000000000",
+  "inventory": {
+    "systemId": "REPLACE_WITH_REVIEWED_CLUSTER_ID",
+    "databases": ["metadata_database", "company_database"],
+    "containers": ["postgres"],
+    "slots": [],
+    "connectors": [],
+    "groups": [],
+    "coverage": [],
+    "checkpoints": []
+  }
+}

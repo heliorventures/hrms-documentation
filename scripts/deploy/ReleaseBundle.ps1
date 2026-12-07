@@ -1,7 +1,7 @@
 # Build a public-artifact upload bundle. Runtime env/keys/data are never selected.
 function Assert-ReleaseArtifact([string]$Relative) {
-    $top=@('compose.json','compose-active.json','release.json','release.sha256','required-tenants.txt','finance-checks.txt','private-files.txt','company-configs.txt','startup-services.txt','cutover-inventory.txt')
-    $helpers=@('release.sh','reconcile-env.sh','check-inventory.sh','check-shared-config.mjs','startup-scope.mjs','image-archive.py')
+    $top=@('compose.json','compose-active.json','release.json','release.sha256','required-tenants.txt','finance-checks.txt','private-files.txt','company-configs.txt','startup-services.txt','cutover-inventory.txt','connection-requirements.json')
+    $helpers=@('release.sh','reconcile-env.sh','check-inventory.sh','check-shared-config.mjs','startup-scope.mjs','image-archive.py','connection-budget.mjs')
     $ok=($Relative -in $top) -or ($Relative -cmatch '^caddy/[a-z][a-z-]*\.caddy$') -or ($Relative -cmatch '^config/(companies/[a-z]+|ui-[a-z0-9-]+)\.json$') -or ($Relative.StartsWith('scripts/') -and $Relative.Substring(8) -in $helpers)
     if(-not $ok -or $Relative.Split('/') -contains '..'){throw 'Unreviewed release artifact path.'}
 }
@@ -9,7 +9,7 @@ function New-ReleaseBundle([string]$RenderDirectory,[string]$HelperDirectory,[ob
     Add-Type -AssemblyName System.IO.Compression
     $sources=[ordered]@{}
     foreach($relative in $Release.artifacts){Assert-ReleaseArtifact $relative;$sources[$relative]=Join-Path $RenderDirectory $relative}
-    foreach($name in @('release.sh','reconcile-env.sh','check-inventory.sh','check-shared-config.mjs','startup-scope.mjs','image-archive.py')){$sources["scripts/$name"]=Join-Path $HelperDirectory $name}
+    foreach($name in @('release.sh','reconcile-env.sh','check-inventory.sh','check-shared-config.mjs','startup-scope.mjs','image-archive.py','connection-budget.mjs')){$sources["scripts/$name"]=Join-Path $HelperDirectory $name}
     if($Up){$sources['cutover-inventory.txt']=$InventoryPath}
     $contents=[ordered]@{};$files=@()
     foreach($relative in $sources.Keys){

@@ -3,8 +3,8 @@
 import hashlib,io,json,os,re,stat,subprocess,sys,tempfile,zipfile
 from pathlib import Path,PurePosixPath
 
-HELPERS={'release.sh','reconcile-env.sh','check-inventory.sh','check-shared-config.mjs','startup-scope.mjs','image-archive.py'}
-TOP={'compose.json','compose-active.json','release.json','release.sha256','required-tenants.txt','finance-checks.txt','private-files.txt','company-configs.txt','startup-services.txt','cutover-inventory.txt'}
+HELPERS={'release.sh','reconcile-env.sh','check-inventory.sh','check-shared-config.mjs','startup-scope.mjs','image-archive.py','connection-budget.mjs'}
+TOP={'compose.json','compose-active.json','release.json','release.sha256','required-tenants.txt','finance-checks.txt','private-files.txt','company-configs.txt','startup-services.txt','cutover-inventory.txt','connection-requirements.json'}
 
 def require(ok,code):
  if not ok:raise ValueError(code)

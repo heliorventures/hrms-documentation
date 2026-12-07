@@ -33,10 +33,12 @@ try {
     $zipStream=[IO.File]::OpenRead($zipPath);$zip=[IO.Compression.ZipArchive]::new($zipStream,[IO.Compression.ZipArchiveMode]::Read,$false)
     try {
         $members=@($zip.Entries|ForEach-Object{$_.FullName})
-        Assert-Test ($members.Count -eq ($release.artifacts.Count+8)) 'Bundle has unexpected artifact/helper/inventory manifest entries'
+        Assert-Test ($members.Count -eq ($release.artifacts.Count+9)) 'Bundle has unexpected artifact/helper/inventory manifest entries'
         Assert-Test ($members -notcontains 'stale-secret.env') 'Stale secret entered bundle contents'
         Assert-Test ($members -contains 'cutover-inventory.txt') 'Startup bundle omitted reviewed inventory'
-        Assert-Test (-not ($members|Where-Object{$_ -match '(^|/)(env|secrets|data)/'})) 'Protected runtime path entered public bundle'
+        Assert-Test ($members -contains 'connection-requirements.json') 'Startup bundle omitted connection requirements'
+        Assert-Test ($members -contains 'scripts/connection-budget.mjs') 'Startup bundle omitted connection admission helper'
+        Assert-Test (-not ($members|Where-Object{$_ -match '(^|/)(operations|env|secrets|data)/'})) 'Protected runtime path entered public bundle'
     }finally{$zip.Dispose();$zipStream.Dispose()}
     $commands=($global:HrmsDeploymentTestCalls|Where-Object{$_.kind -eq 'ssh'}|ForEach-Object{$_.arguments -join ' '}) -join "`n"
     Assert-Test ($commands.Contains('exec sudo -n -- python3 -- ')) 'Release installation must run as root to read protected configuration'

@@ -25,7 +25,7 @@ if ($SshIdentityFile -and -not (Test-Path -LiteralPath $SshIdentityFile -PathTyp
 $ProjectDocumentationDir=Split-Path -Parent $PSScriptRoot
 $BackupRunnerDir=Join-Path $ProjectDocumentationDir 'deploy/hrms/backup-runner'
 $ComposeTemplate=Join-Path $ProjectDocumentationDir 'deploy/hrms/backup.compose.yaml'
-$RunnerFiles=@('Dockerfile','backup-entrypoint.sh','backup-now.sh')
+$RunnerFiles=@('Dockerfile','backup-entrypoint.sh','backup-now.sh','fleet_backup.py','pg_backend.py','isolated_restore.py')
 foreach ($name in $RunnerFiles) {
     if (-not (Test-Path -LiteralPath (Join-Path $BackupRunnerDir $name) -PathType Leaf)) { throw "Missing backup runner file: $name" }
 }
@@ -34,11 +34,12 @@ foreach ($command in @('ssh','scp')) {
     if (-not (Get-Command $command -ErrorAction SilentlyContinue)) { throw "$command is required but was not found on PATH" }
 }
 Initialize-Remote $VpsHost $VpsUser $SshPort $SshIdentityFile
-Invoke-Remote "set -eu; umask 077; mkdir -p '$AppDir/backup-runner' '$AppDir/backups' '$AppDir/images' '$AppDir/env'"
+Invoke-Remote "set -eu; umask 077; mkdir -p '$AppDir/backup-runner' '$AppDir/backups' '$AppDir/images' '$AppDir/env' '$AppDir/backup-protected'"
 foreach ($name in $RunnerFiles) { Copy-Remote (Join-Path $BackupRunnerDir $name) "$AppDir/backup-runner/$name" }
 if ($SyncCompose) { Copy-Remote $ComposeTemplate "$AppDir/backup.compose.yaml" }
 Write-Host 'HRMS backup files uploaded; no containers or backup schedules were started.'
-Write-Host "Configure $AppDir/env/backup.env with the existing BACKUP_* and POSTGRES_* variable names."
+Write-Host "Configure $AppDir/env/backup.env with BACKUP_INVENTORY_FILE=/backup/protected/inventory.json; keep protected credentials and inventory operator-owned."
+Write-Host 'Default schedule is inactive. Set BACKUP_SCHEDULE_ENABLED/REVIEWED only after operator review.'
 Write-Host 'Verify existing schedules and backup/restore coverage before explicitly enabling this independent runner.'
 Write-Host "Build: docker compose -f '$AppDir/backup.compose.yaml' --profile backup build backup-runner"
 Write-Host "Start: docker compose -f '$AppDir/backup.compose.yaml' --profile backup up -d backup-runner"

@@ -1,8 +1,9 @@
 """One-shot monitoring semantics; no production connections or messages."""
-import importlib.util,json,unittest
+import importlib.util,json,unittest,sys
 from pathlib import Path
 from unittest.mock import patch
 HERE=Path(__file__).resolve().parents[1]
+sys.path.insert(0,str(HERE/'operations'))
 class RuntimeCheckTests(unittest.TestCase):
     def load(self):
         spec=importlib.util.spec_from_file_location('runtime_check',HERE/'operations/check_runtime.py')
@@ -28,4 +29,20 @@ class RuntimeCheckTests(unittest.TestCase):
         state=json.dumps([dict(Id='a'*64,State=dict(Running=True,Status='running'),HostConfig=dict(RestartPolicy=dict(Name='unless-stopped')))])
         with patch.object(m,'command',side_effect=[state,json.dumps(dict(systemId='99999',databases=['metadata']))]):self.assertEqual(m.check_host(config)['status'],'unavailable')
         with patch.object(m,'command',side_effect=[state,json.dumps(dict(systemId='12345',databases=['metadata']))]):self.assertEqual(m.check_host(config)['status'],'healthy')
+    def test_external_mode_requires_a_fresh_remote_host_heartbeat_when_configured(self):
+        import monitor_state
+        m=self.load();config=dict(version=1,timeoutSeconds=3,heartbeatFile='/protected/host-state.json',
+            heartbeatMaxAgeSeconds=180,checks=[dict(name='health',url='https://hrms.example.com/healthz',expectedStatus=200)])
+        with patch.object(m,'get_status',return_value=200),patch.object(monitor_state,'read_protected',return_value=b'{"lastCompletedAt":1000}'),patch('time.time',return_value=1200):
+            result=m.check_external(config)
+        self.assertEqual(result['status'],'unavailable');self.assertEqual(result['hostHeartbeat']['code'],'MONITOR_RUN_MISSING')
+    def test_infrastructure_cli_configuration_failure_is_versioned_unknown_and_nonzero(self):
+        m=self.load()
+        from io import StringIO
+        output=StringIO()
+        with patch.object(sys,'argv',['check_runtime.py','--mode','infrastructure','--config','/missing']),patch('sys.stdout',output):
+            code=m.main()
+        self.assertNotEqual(code,0)
+        result=json.loads(output.getvalue())
+        self.assertEqual(result.get('version'),1);self.assertEqual(result['status'],'unknown')
 if __name__=='__main__':unittest.main()

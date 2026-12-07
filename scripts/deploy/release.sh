@@ -107,6 +107,23 @@ if [ "$start_apps" = 1 ]; then
         --mount "type=bind,source=$app_dir,target=$app_dir,readonly" \
         --entrypoint node "kabipay-organization-events:$tag" \
         "$app_dir/scripts/check-shared-config.mjs" "$app_dir"
+    # Bind all generated maxima to a fresh, reviewed whole-host observation.
+    # The operator-owned capacity files are never copied from a public bundle.
+    check_connection_budget() {
+      if ! docker run --rm --network none --read-only --memory 128m --user 0 \
+        --mount "type=bind,source=$app_dir,target=$app_dir,readonly" \
+        --entrypoint node "kabipay-organization-events:$tag" \
+        "$app_dir/scripts/connection-budget.mjs" --check-release "$app_dir" >/dev/null; then
+        echo 'Whole-host PostgreSQL connection budget is missing, stale or unsafe; no application started.' >&2; exit 1
+      fi
+    }
+    check_connection_budget
+    # This command validates every configured company; it never enrolls jobs.
+    # Migrations/grants precede the scheduler image, including on old writers.
+    if ! "${compose[@]}" run --rm --no-deps --pull never \
+        --entrypoint kabipay-tenant-maintenance shared-maintenance --verify-maintenance-schedules; then
+        echo 'Maintenance schedule migration/grant capability verification failed; no application started.' >&2; exit 1
+    fi
     while IFS= read -r files_path; do
         [ -n "$files_path" ] || continue
         test -d "$files_path"
@@ -120,6 +137,7 @@ if [ "$start_apps" = 1 ]; then
     # Image loading and preflights can outlast the receipt or change artifacts.
     bash "$app_dir/scripts/check-inventory.sh" "$app_dir" "$tag"
     check_inactive_workers
+    check_connection_budget
     "${compose[@]}" up --detach --no-build --no-deps --pull never "${services[@]}"
 fi
 if [ "$validate_apps" = 1 ]; then

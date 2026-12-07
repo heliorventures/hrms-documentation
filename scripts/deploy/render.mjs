@@ -6,6 +6,7 @@ import {shareCompanyServices} from './shared-services.mjs';
 import {applyLifecycleHealth} from './lifecycle-health.mjs';
 import {privateActivation,startupScope,activeCompose} from './startup-scope.mjs';
 import {applyTenantEmail} from './tenant-email.mjs';
+import {pinPoolLimits,applicationRequirements} from './connection-budget.mjs';
 
 const tenantServices = {employee:4013, leave:4014, attendance:4015, payroll:4016, tax:4017,
   benefits:4018, expense:4019, recruitment:4020, performance:4021, lms:4022, succession:4023,
@@ -36,6 +37,7 @@ export function validate(config) {
   required(signerIds.every(id=>typeof id==='string'&&/^[A-Za-z0-9_.-]{1,100}$/.test(id))&&new Set(signerIds).size===names.length,'Unique safe signing service key IDs are required');
   const pools=config.databasePools;
   required(pools && ['perCompany','opsPerService','applicationBudget'].every(k=>Number.isSafeInteger(pools[k])&&pools[k]>0), 'Explicit database pool budgets are required');
+  required(Object.keys(pools).every(k=>['perCompany','opsPerService','applicationBudget','operatorMax','workerMax','captureMax'].includes(k)),'Unknown database pool setting');
   // 18 business processes + Auth + maintenance. Central operator/organization,
   // Connect, backups and non-HRMS applications need a separate PG reserve.
   required(20*(config.companies.length*pools.perCompany+pools.opsPerService)<=pools.applicationBudget,
@@ -141,12 +143,14 @@ export function render(input) {
   files['required-tenants.txt']=c.companies.map(v=>v.id).sort().join(',')+'\n';
   shareCompanyServices(c,files,services,networks,tenantServices,commandServices,publicRoutes);
   applyTenantEmail(c,files,services);
+  pinPoolLimits({services},c.databasePools);
   applyLifecycleHealth(services,tenantServices);
   const scope=startupScope(c.companies,c.privateHistoryCompanyIds,services);
   files['startup-services.txt']=scope.active.join('\n')+'\n';
   const composition={name:'apps',services,networks};
   files['compose.json']=JSON.stringify(composition,null,2)+'\n';
   files['compose-active.json']=JSON.stringify(activeCompose(composition,scope.active),null,2)+'\n';
+  files['connection-requirements.json']=JSON.stringify(applicationRequirements(activeCompose(composition,scope.active),c.companies),null,2)+'\n';
   files['release.json']=JSON.stringify({version:1,tag:c.tag,mode:c.mode,tenantBaseDomain:c.tenantBaseDomain,
     applicationLayout:c.applicationLayout,databasePools:c.databasePools,serviceKeyIds:c.serviceKeyIds,
     privateHistoryCompanyIds:scope.privateHistoryCompanyIds,activeServices:scope.active,

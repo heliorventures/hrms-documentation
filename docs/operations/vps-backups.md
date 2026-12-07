@@ -1,184 +1,161 @@
-# VPS backup runner
+# VPS fleet backups and isolated restore
 
-This runbook configures scheduled offsite backups from the VPS.
+The independent runner captures the exact operator inventory serially. It does not start with normal application deployment. Installation and building do not authorize schedule activation, source write fences or a production restore.
 
-The backup runner is separate from tenant setup and separate from normal application deployment.
+`CAPTURE_COMPLETE` means every inventoried database, password-free role/security dependency and approved file snapshot passed capture plus remote hash readback at the recorded inventory boundary. `RESTORE_VERIFIED` is a separate immutable receipt, bound to the exact manifest SHA-256, written only after an actual isolated PostgreSQL restore and verification. Neither status proves Kafka/ClickHouse history recovery or cross-database atomicity. A company admitted after the boundary makes current fleet coverage pending until captured.
 
-## What is backed up
+## Proposed policy and budgets
 
-The backup runner can upload:
+Daily 02:00 Asia/Kolkata and 30 days are proposed defaults, not a guaranteed RPO. Measure capture time, storage, recovery time and required RPO before activation. One source snapshot keeper and one dump connection are the serial maximum: two ordinary source slots. The whole capture/restore command has a configurable deadline; SQL/lock waits and remote retries are bounded. Compose limits the runner to 0.5 CPU, 512 MiB, 64 processes and rotating Docker logs. No additional permanent service is introduced.
 
-1. PostgreSQL database dump.
-2. Docker image tar archives from `/opt/apps/hrms/images`.
+Scheduling defaults inactive. Existing runner/timer/cron schedules and shared backup prefixes must be reviewed before enabling `BACKUP_SCHEDULE_ENABLED=true` and `BACKUP_SCHEDULE_REVIEWED=true`. These are explicit operator attestations; the container cannot inspect host-wide timers. Run overlap fails visibly instead of returning success. Startup capture stays disabled by default.
 
-It uploads to an S3-compatible bucket. Cloudflare R2 is the recommended target.
+## Prepare and install without activation
 
-Private local-fallback files under `/opt/apps/data/private-files` are **not** included by the
-current backup runner. See [Private file storage](private-file-storage.md) before enabling local
-fallback in production; database and private-file backups must come from the same recovery point.
-
-## Default policy
-
-| Setting | Default |
-| --- | --- |
-| Schedule | Daily at 2:00 AM India time |
-| Database backup retention | 30 days |
-| Docker image archive retention | 14 days |
-| Local image archive deletion | Disabled |
-
-## Sync backup runner files to VPS
-
-From your local machine:
+The installer uploads source and optionally the independent Compose file; it never reads or uploads local production secrets, starts containers or activates schedules:
 
 ```powershell
-Set-Location D:\work\heliorventures\hrms-documentation
-
-.\scripts\install-backup-runner.ps1 `
-  -VpsHost 159.198.70.19 `
-  -VpsUser deploy `
-  -SyncCompose
+.\scripts\install-backup-runner.ps1 -VpsHost <reviewed-host> -VpsUser deploy -SyncCompose
 ```
 
-Use `-SyncCompose` to upload only `/opt/apps/hrms/backup.compose.yaml`. It never replaces the platform Compose file. The manifest starts only the backup runner and uses the existing external `apps_app-network`; it does not install PostgreSQL. Source files live in `deploy/hrms/backup-runner`.
+It prepares `/opt/apps/hrms/backup-runner`, `backups`, `images`, `env` and `backup-protected`. Existing platform Compose and historical backup paths are retained. Do not enable a second runner while another runner applies retention.
 
-Existing `/opt/apps/backups`, image archives and running schedules are not moved or stopped. Review the current backup schedule and restore coverage before enabling the independent `hrms-backup` project, so two runners do not apply retention concurrently.
+Create the protected inventory, libpq passfile/TLS inputs, recovery keys, rclone configuration and storage-snapshot evidence on the operator-controlled host. Mount them read-only beneath `/backup/protected`; use `0600` for files and `0700` for directories. Real inventories and recovery artifacts contain private operational data and are excluded from shared commits. No credentials belong in command arguments, receipts or chat. The installer only copies program source; it does not generate tenant mappings or credentials.
 
-## Configure VPS environment
-
-SSH into the VPS:
-
-```powershell
-ssh deploy@159.198.70.19
-```
-
-Edit:
-
-```bash
-nano /opt/apps/hrms/env/backup.env
-```
-
-Copy only the required existing PostgreSQL and backup settings into this dedicated operator-managed file, retaining their current credentials. Restrict it to the deployment operator (`chmod 600 /opt/apps/hrms/env/backup.env`). Values below are placeholders. Set `HRMS_APP_NETWORK` here only if the existing network has a different reviewed name.
-
-Add or update:
+Dedicated `env/backup.env` contains schedule/configuration references:
 
 ```env
-POSTGRES_HOST=postgres
-POSTGRES_PORT=5432
-POSTGRES_DB=<existing-database>
-POSTGRES_USER=<existing-backup-role>
-POSTGRES_PASSWORD=<managed-password>
-
 BACKUP_ENABLED=true
+BACKUP_MODE=fleet
+BACKUP_INVENTORY_FILE=/backup/protected/inventory.json
+BACKUP_POSTGRES_MAJOR=16
+BACKUP_SCHEDULE_ENABLED=false
+BACKUP_SCHEDULE_REVIEWED=false
 BACKUP_CRON=0 2 * * *
 BACKUP_TIMEZONE=Asia/Kolkata
 BACKUP_RUN_ON_STARTUP=false
-
-BACKUP_DATABASE=true
-BACKUP_IMAGE_ARCHIVES=true
-
-BACKUP_BUCKET=your-bucket-name
-BACKUP_PREFIX=helior/hrms
-BACKUP_S3_PROVIDER=Cloudflare
-BACKUP_S3_ENDPOINT=https://<cloudflare-account-id>.r2.cloudflarestorage.com
-BACKUP_S3_REGION=auto
-BACKUP_S3_ACCESS_KEY_ID=<access-key>
-BACKUP_S3_SECRET_ACCESS_KEY=<secret-key>
-
-BACKUP_REMOTE_RETENTION_ENABLED=true
-BACKUP_DATABASE_RETENTION_DAYS=30
-BACKUP_IMAGE_RETENTION_DAYS=14
-BACKUP_PRUNE_LOCAL_IMAGE_ARCHIVES=false
-BACKUP_LOCAL_IMAGE_RETENTION_DAYS=14
 ```
 
-For AWS S3, use:
+The image is based on the chosen official PostgreSQL major. Database names that could be interpreted by libpq as connection strings/URIs are rejected in configuration, source sessions and archived restore descriptors. Source server, `psql`, `pg_dump`, `pg_dumpall`, `pg_restore` and isolated target tools must agree on the major. There is no automatic upgrade or server tuning. A native PostgreSQL 17 fixture demonstrates the algorithm on 17; it does not establish acceptance for an installed PostgreSQL 16 production fleet.
 
-```env
-BACKUP_S3_PROVIDER=AWS
-BACKUP_S3_ENDPOINT=
-BACKUP_S3_REGION=ap-south-1
+## Protected inventory v1
+
+This shape is illustrative. Resolve every exact schema, inactive mapping, database, role and recovery input from the reviewed deployment catalogue and live registry before use. No tenant-specific defaults are built into the program.
+
+```json
+{
+  "version": 1,
+  "mode": "fleet",
+  "systemIdentifier": "<reviewed-pg-control-system-identifier>",
+  "postgresMajor": 16,
+  "connection": {
+    "host": "<reviewed-postgres-host>",
+    "port": 5432,
+    "user": "<existing-backup-role>",
+    "passFile": "/backup/protected/postgres.pgpass",
+    "sslMode": "verify-full",
+    "sslRootCert": "/backup/protected/root.crt"
+  },
+  "databases": [
+    {"name": "<metadata-db>", "kind": "metadata", "schemas": ["public", "kabipay_ops"]},
+    {"name": "<company-db>", "kind": "company", "schemas": ["public", "<exact-company-schema>"], "tenantSchemas": ["<exact-company-schema>"]}
+  ],
+  "securityInputs": [
+    {"id": "private-event-recovery-key", "path": "/backup/protected/recovery/private-event-key"},
+    {"id": "reviewed-recovery-configuration", "path": "/backup/protected/recovery/configuration"}
+  ],
+  "files": {
+    "mode": "snapshot",
+    "root": "/backup/protected/file-snapshot",
+    "approvalFile": "/backup/protected/file-snapshot-approval.json"
+  },
+  "remote": {
+    "kind": "rclone",
+    "configFile": "/backup/protected/rclone.conf",
+    "root": "<configured-remote>:<bucket>/<application-prefix>/hrms-fleet-v1"
+  },
+  "workRoot": "/backup/work/fleet",
+  "retentionDays": 30,
+  "deadlineSeconds": 3600,
+  "minimumFreeBytes": 1073741824,
+  "allowedExtensions": ["plpgsql"],
+  "verification": [
+    {
+      "database": "<company-db>",
+      "role": "<existing-maintenance-role>",
+      "positiveRead": ["<company-schema>", "<readable-table>"],
+      "deniedRead": ["<company-schema>", "<existing-forbidden-table>"],
+      "deniedWrite": ["<company-schema>", "<existing-forbidden-table>"],
+      "notificationConflict": "<company-schema>"
+    }
+  ]
+}
 ```
 
-## Schedule examples
+There must be exactly one metadata database and every company mapping, including inactive mappings, must be represented. All non-system schemas must be listed exactly. Company descriptors also require explicit `tenantSchemas`, a nonempty subset of `schemas` matching the tenant registry; shared public/control schemas are not tenant mappings. Canonical source-owned SQL reads `kabipay_ops.tenant_database` fields `tenant_id`, `db_type`, `db_host`, `db_name`, `schema_name`, `is_active`, `updated_at`; the inventory cannot supply arbitrary SQL or callbacks. The fingerprint includes the sorted mapping, database OIDs, global role-security state and protected configuration hash. It is a timestamped membership snapshot, not a monotonic registry version. The runner revalidates it after capture and again before publishing; admission, deactivation, remapping or database replacement produces incomplete state.
 
-Daily at 2:00 AM:
+Backup credentials must already have full source read access and bypass RLS (or be superuser), permission for `pg_control_system()`, and the required role/dependency visibility. The tool never widens source privileges. `pg_dump` retains owners and ACLs; `--no-privileges` is not used. `pg_dumpall --roles-only --no-role-passwords` captures role definitions/memberships without password hashes. Required extension support is deliberately bounded to reviewed `plpgsql`, `pgcrypto`, `uuid-ossp`; unavailable dependencies fail rather than silently passing. Foreign servers/tables, subscriptions, event triggers and arbitrary tablespaces are unsupported and fail preflight. Do not remove real objects or grant broad access to make a capture pass; review a dependency-specific recovery extension instead.
 
-```env
-BACKUP_CRON=0 2 * * *
+## File and security coverage
+
+Each company schema's `file_storage` references are read in the same exported snapshot as its dump. Missing tables, files, keys, permissions, size mismatches, unsupported source mappings, mutable file inputs and inconsistent snapshot evidence prevent `CAPTURE_COMPLETE`. `files.mode=none` is valid only when all captured company references are empty.
+
+A `snapshot` input requires independently approved, immutable storage recovery inputs. The private approval is typed and binds the cluster, root and storage snapshot identity:
+
+```json
+{
+  "kind": "hrms_file_snapshot_approval",
+  "version": 1,
+  "consistency": "APPROVED_MATCHING_STORAGE_SNAPSHOT",
+  "sourceSystemIdentifier": "<same-reviewed-system-identifier>",
+  "root": "/backup/protected/file-snapshot",
+  "snapshotId": "<reviewed-storage-snapshot-or-fenced-export-identity>"
+}
 ```
 
-Twice daily at 2:00 AM and 2:00 PM:
+This is an operator attestation, not an automated storage snapshot or write fence. Obtain the separately approved snapshot/fence and prove matching database reference coverage before creating it. An arbitrary nonempty note is rejected. The tool hashes/copies every referenced object and verifies source content again after copying. A mutable local directory alone is insufficient. No source/backup file is deleted to manufacture success.
 
-```env
-BACKUP_CRON=0 2,14 * * *
-```
+The default snapshot mapping accepts `LOCAL` with no bucket only. An approved object-store snapshot/export can use `files.sources` entries `{ "provider": "S3", "bucket": "<exact-bucket>", "root": "<immutable-export-root>" }` plus the matching approval root. Bucket/provider mismatches fail. The runner does not infer object versioning or claim a live object-store listing is a consistent file snapshot. Keep storage cleanup outside the capture fence. Required private-event keys, TLS recovery material, deployment image/configuration references and recovery credentials belong in explicitly inventoried `securityInputs`; an omitted dependency cannot be inferred from a database dump.
 
-Three times daily at 2:00 AM, 10:00 AM, and 6:00 PM:
+## Capture and completion
 
-```env
-BACKUP_CRON=0 2,10,18 * * *
-```
-
-## Start backup runner
-
-On the VPS:
+After capacity, schedule, inventory, storage and offsite permissions are reviewed:
 
 ```bash
 cd /opt/apps/hrms
 docker compose --env-file env/backup.env -f backup.compose.yaml --profile backup build backup-runner
-docker compose --env-file env/backup.env -f backup.compose.yaml --profile backup up -d backup-runner
+docker compose --env-file env/backup.env -f backup.compose.yaml --profile backup run --rm backup-runner /usr/local/bin/backup-now.sh
 ```
 
-Check logs:
+A unique protected local run directory retains evidence. Each database uses a held repeatable-read exported snapshot for `pg_dump`, full schema fingerprint, deterministic streamed row hashes/counts, object/security inventory and file references. Sequence values are not MVCC: their proof comes from the archive's exact `setval` statements, with `databaseProofs[].sequenceStateOrigin=ARCHIVE_SETVAL`, and is compared to the restored sequence state. Subsequent live `nextval` calls do not change that archive proof. Captures are serial; sequential databases/files are explicitly `NOT_ATOMIC_ACROSS_DATABASES`. Final boundary checks reobserve each database's complete user-schema set and reject late schema admission/removal as inventory drift.
+
+Artifacts are uploaded beneath `<application-prefix>/hrms-fleet-v1/runs/<runId>/` with bounded readback/hash verification. The immutable manifest is uploaded after required work; `CAPTURE_COMPLETE` containing its exact SHA-256 is published last. Failure leaves local `failure.json` with an explicit `INCOMPLETE_*` status and no remote complete marker. A failed publication also revokes any local completion marker and rewrites a staged local manifest to incomplete state. Treat unexpected process death, absent marker, overdue capture and missing current members as incomplete. Public command output contains status/run ID/manifest hash only; protected artifacts can contain private data and recovery keys.
+
+Retention is scoped to this versioned application prefix. It never touches legacy `database/`, image archives or another application's prefix. Until a restore-verified set exists, deletion is held. The latest verified set is rehashed before retention and protected regardless of age; expired other complete runs are removed by exact manifest-owned paths. Errors stop completion. Failed evidence is retained and requires separately reviewed cleanup; no broad recursive local deletion is performed.
+
+After separately approving activation, set the two schedule flags and start the independent runner with the same Compose/env arguments. Read Docker logs, whose retention is bounded in Compose. Source image archives are optional convenience; critical fleet capture does not wait for image archival. The fleet mode does not archive/delete image tars.
+
+## Actual isolated restore verification
+
+Run the verifier on a separate local recovery host as a non-root account with matching native PostgreSQL tools, adequate disk/RAM and an approved offline or egress-isolated environment. It does not need production database credentials or source connectivity: source connection fields are identity metadata, and source passfile/TLS files are not opened in restore mode. Provide only private offsite download credentials, the reviewed inventory/verification descriptors and a new destination under an owned parent.
 
 ```bash
-docker compose --env-file env/backup.env -f backup.compose.yaml --profile backup logs -f backup-runner
+python3 /path/to/backup-runner/fleet_backup.py restore \
+  --inventory /protected/recovery-inventory.json \
+  --run-id <exact-complete-run-id> \
+  --destination /owned/rehearsals/<new-unique-directory>
 ```
 
-## Run a backup immediately
+Existing directories, shared/production destinations, a target with the source system identifier, corrupt/missing artifacts, source/tool major mismatch and unsupported locale providers fail closed. There is no host/DSN or arbitrary pre-existing PGDATA argument. The tool initializes a new SCRAM-protected cluster, binds loopback on a fresh port, disables preload/logical/background worker capacity, restores no subscriptions/tablespaces and never starts applications, SMTP, CDC or external callbacks. The isolated disposable verifier uses `initdb --no-sync`; no source durability setting is changed. OS/container egress isolation is an operator prerequisite, not something loopback listening proves.
 
-Use this after first setup to verify bucket credentials:
+Source roles are recreated without production passwords and explicitly mapped to `NOLOGIN`; a fresh random local superuser/passfile belongs only to the owned cluster. Database ownership/admission/settings and custom archive ACLs/default privileges are restored. Compare actual rows, sequence values, full schema definitions, functions/views/constraints/RLS and role/effective/default grants. Each reviewed verification descriptor performs a positive read, denied read, denied DELETE and the maintenance notification-shaped `INSERT ... ON CONFLICT ... DO NOTHING RETURNING id`, rolled back. The notification table needs an existing representative occurrence and the source-owned eight-column contract; absent representative data/permissions fail the receipt instead of inventing acceptance. Never add grants or insert real fixture rows into production for this rehearsal.
 
-```bash
-cd /opt/apps/hrms
-docker compose --env-file env/backup.env -f backup.compose.yaml --profile backup run --rm -e BACKUP_ENABLED=true backup-runner /usr/local/bin/backup-now.sh
-```
+Every referenced file hash is checked. Only then is an immutable `hrms_restore_receipt` v1 with `RESTORE_VERIFIED`, exact manifest hash, database/security/file coverage and elapsed time written locally and uploaded beneath `receipts/`. The new cluster is stopped on success/failure; owned evidence remains. Failed restore has no verified receipt. If stop or receipt upload fails, report an operational error and retain evidence.
 
-Expected result:
+## Explicit legacy compatibility and rollback
 
-- One `.dump.gz` file under `<bucket>/<prefix>/database/YYYY/MM/DD/`.
-- Docker image `.tar` files under `<bucket>/<prefix>/image-archives/`.
+`BACKUP_MODE=legacy-single` preserves the old `POSTGRES_*`/`BACKUP_*` one-database invocation. It is visibly `LEGACY_SINGLE_DATABASE_CAPTURE_ONLY`, cannot create a fleet manifest or restore proof, retains ACLs, and refuses legacy remote retention. Existing captures remain in their old prefix. Keep `BACKUP_REMOTE_RETENTION_ENABLED=false` for this compatibility mode. Review key/global-role/file gaps before relying on it. Do not call a single database dump fleet protection.
 
-## Stop backup runner
+Rollback schedule activation by stopping only the independent backup service or disabling its schedule flag, after verifying another reviewed backup path is active. Preserve complete/verified sets, keys, source files and historical evidence. No database restore, application restart, slot/topic/offset deletion, source history cleanup or production data repair is part of this rollback.
 
-```bash
-cd /opt/apps/hrms
-docker compose --env-file env/backup.env -f backup.compose.yaml --profile backup stop backup-runner
-```
-
-## Restore database backup
-
-Download the required `.dump.gz` from the bucket, then restore using `pg_restore` against the target database.
-
-Do not restore into production without a planned maintenance window and a verified rollback path.
-
-Typical restore shape:
-
-```bash
-gunzip -c helior-YYYYMMDD-HHMMSS.dump.gz > helior.dump
-PGPASSWORD="$POSTGRES_PASSWORD" pg_restore \
-  -h postgres \
-  -p 5432 \
-  -U "$POSTGRES_USER" \
-  -d "$POSTGRES_DB" \
-  --clean \
-  --if-exists \
-  helior.dump
-```
-
-## Operational notes
-
-- The backup runner uses a lock file, so overlapping cron runs skip instead of running concurrently.
-- The database backup uses `pg_dump -F c`, compressed afterward with gzip.
-- Bucket credentials live only in `/opt/apps/hrms/env/backup.env`; do not commit real keys.
-- Keep `BACKUP_PRUNE_LOCAL_IMAGE_ARCHIVES=false` until offsite backup restore has been verified.
+The separate Kafka retained topics/offsets, ClickHouse history, exact deployed binaries/configurations and business recovery objectives remain explicit disaster-recovery dependencies. This rehearsal certifies only the stated PostgreSQL/file/security scope, never whole-platform DR or a common recovery point across databases.

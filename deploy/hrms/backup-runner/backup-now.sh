@@ -94,14 +94,12 @@ run_database_backup() {
     -U "${POSTGRES_USER}" \
     -d "${POSTGRES_DB}" \
     -F c \
-    --no-owner \
-    --no-privileges \
     -f "${local_file}"
 
   gzip -f "${local_file}"
   upload_file "${local_file}.gz" "${remote_file}.gz"
   rm -f "${local_file}.gz"
-  log "PostgreSQL backup complete"
+  log "LEGACY_SINGLE_DATABASE_CAPTURE_ONLY: fleet, roles, files and restore coverage are unverified"
 }
 
 run_image_archive_backup() {
@@ -134,39 +132,35 @@ run_image_archive_backup() {
 }
 
 run_retention() {
-  local root db_days image_days
-  root="$(remote_root)"
-  db_days="${BACKUP_DATABASE_RETENTION_DAYS:-30}"
-  image_days="${BACKUP_IMAGE_RETENTION_DAYS:-14}"
-
-  if bool_enabled "${BACKUP_REMOTE_RETENTION_ENABLED:-true}"; then
-    log "Applying remote database retention: ${db_days} day(s)"
-    rclone delete "${root}/database" --min-age "${db_days}d" --s3-no-check-bucket || true
-    rclone rmdirs "${root}/database" --leave-root --s3-no-check-bucket || true
-
-    log "Applying remote image archive retention: ${image_days} day(s)"
-    rclone delete "${root}/image-archives" --min-age "${image_days}d" --s3-no-check-bucket || true
-    rclone rmdirs "${root}/image-archives" --leave-root --s3-no-check-bucket || true
+  if bool_enabled "${BACKUP_REMOTE_RETENTION_ENABLED:-false}"; then
+    fail "Legacy retention is refused: protect existing verified sets and migrate to inventory-bound fleet retention"
   fi
 }
-
 main() {
   if ! bool_enabled "${BACKUP_ENABLED:-false}"; then
     log "Backups disabled because BACKUP_ENABLED is not true"
     exit 0
   fi
 
+  case "${BACKUP_MODE:-fleet}" in
+    fleet)
+      require_env BACKUP_INVENTORY_FILE
+      exec python3 /usr/local/lib/hrms-backup/fleet_backup.py capture --inventory "${BACKUP_INVENTORY_FILE}"
+      ;;
+    legacy-single) log "Explicit legacy mode; this run cannot establish fleet recovery coverage" ;;
+    *) fail "BACKUP_MODE must be fleet or explicit legacy-single" ;;
+  esac
   mkdir -p /backup/work
   exec 9>/backup/work/backup.lock
   if ! flock -n 9; then
-    log "Another backup is already running; skipping this run"
-    exit 0
+    fail "Another legacy backup is already running"
   fi
 
+  run_retention
   write_rclone_config
   run_database_backup
+  # Optional image archives run only after the critical database capture.
   run_image_archive_backup
-  run_retention
   log "Backup run complete"
 }
 

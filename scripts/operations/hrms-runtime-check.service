@@ -1,5 +1,5 @@
 [Unit]
-Description=Read-only HRMS database identity and boot availability check
+Description=Read-only HRMS infrastructure and coverage metadata check
 After=docker.service network-online.target
 Wants=network-online.target
 
@@ -7,13 +7,17 @@ Wants=network-online.target
 Type=oneshot
 User=root
 Environment=PATH=/usr/bin:/bin
-ExecStart=/usr/bin/python3 /opt/hrms-monitor/check_runtime.py --mode host --config /etc/hrms-monitor/host.json
+ExecStart=/usr/bin/python3 /opt/hrms-monitor/check_runtime.py --mode infrastructure --config /etc/hrms-monitor/infrastructure.json
 SuccessExitStatus=3
 TimeoutStartSec=45
+StateDirectory=hrms-monitor
+StateDirectoryMode=0700
+UMask=0077
 NoNewPrivileges=true
 ProtectSystem=strict
 ProtectHome=true
 PrivateTmp=true
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
 
 # Connect the operator's existing monitoring agent to failures and missed runs.
 # This service deliberately has no start/restart/repair command.

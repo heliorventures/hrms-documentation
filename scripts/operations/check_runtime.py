@@ -23,7 +23,7 @@ def get_status(url,timeout):
     except (urllib.error.URLError,TimeoutError,OSError):return None
 
 def check_external(config):
-    timeout=validate(config,{'checks'});checks=config.get('checks');require(isinstance(checks,list)and 1<=len(checks)<=32)
+    timeout=validate(config,{'checks','heartbeatFile','heartbeatMaxAgeSeconds'});checks=config.get('checks');require(isinstance(checks,list)and 1<=len(checks)<=32)
     seen=set();prepared=[]
     for row in checks:
         require(isinstance(row,dict)and set(row)=={'name','url','expectedStatus'})
@@ -32,7 +32,16 @@ def check_external(config):
         require(url.scheme=='https'and url.hostname and not url.username and not url.password and not url.query and not url.fragment)
         require(type(row['expectedStatus'])is int and 200<=row['expectedStatus']<=299);prepared.append(row)
     results=[dict(name=row['name'],status=get_status(row['url'],timeout),expectedStatus=row['expectedStatus'])for row in prepared]
-    return dict(status='healthy'if all(row['status']==row['expectedStatus']for row in results)else'unavailable',checks=results)
+    result=dict(status='healthy'if all(row['status']==row['expectedStatus']for row in results)else'unavailable',checks=results)
+    if 'heartbeatFile'in config:
+        from monitor_state import read_protected,heartbeat
+        import time
+        maximum=config.get('heartbeatMaxAgeSeconds',180);require(type(maximum)is int and 60<=maximum<=3600)
+        try:observed=heartbeat(json.loads(read_protected(config['heartbeatFile'])),time.time(),maximum)
+        except Exception:observed=dict(healthy=False,code='MONITOR_RUN_MISSING')
+        result['hostHeartbeat']=observed
+        if not observed['healthy']:result['status']='unavailable'
+    return result
 
 def command(args,timeout,input=None):
     result=subprocess.run(args,input=input,text=True,capture_output=True,timeout=timeout)
@@ -63,13 +72,26 @@ def maintenance(config,now):
     require(until<=now+datetime.timedelta(hours=24));return until>now
 
 def main():
-    parser=argparse.ArgumentParser();parser.add_argument('--mode',choices=['host','external'],required=True);parser.add_argument('--config',required=True);args=parser.parse_args()
+    parser=argparse.ArgumentParser();parser.add_argument('--mode',choices=['host','external','infrastructure'],required=True);parser.add_argument('--config',required=True);parser.add_argument('--connection-observation-output');args=parser.parse_args()
     try:
-        with open(args.config,encoding='utf-8')as stream:raw=stream.read(131073)
+        if args.mode=='infrastructure':
+            from monitor_state import read_protected
+            raw=read_protected(args.config,131072).decode('utf-8')
+        else:
+            with open(args.config,encoding='utf-8')as stream:raw=stream.read(131073)
         require(len(raw)<=131072);config=json.loads(raw)
+        if args.mode=='infrastructure':
+            from infrastructure_monitor import run
+            active=maintenance(config,datetime.datetime.now(datetime.timezone.utc))
+            result=run(config,observation_output=args.connection_observation_output);result['maintenanceActive']=active
+            print(json.dumps(result));return 3 if active else {'healthy':0,'warning':1,'critical':2,'unknown':2}[result['status']]
         if maintenance(config,datetime.datetime.now(datetime.timezone.utc)):result=dict(status='maintenance')
         else:result=check_host(config)if args.mode=='host'else check_external(config)
         result.update(readOnly=True,privateValuesReturned=False);print(json.dumps(result));return {'healthy':0,'unavailable':2,'maintenance':3}[result['status']]
     except Exception:
+        if args.mode=='infrastructure':
+            print(json.dumps(dict(version=1,kind='hrms_runtime_monitor',status='unknown',code='RUNTIME_CHECK_FAILED',
+                runAtUtc=datetime.datetime.now(datetime.timezone.utc).isoformat(),expectedInventory=None,
+                alertDelivery='NOT_VERIFIED',readOnly=True,privateValuesReturned=False)));return 2
         print(json.dumps(dict(status='unavailable',code='RUNTIME_CHECK_FAILED',readOnly=True,privateValuesReturned=False)));return 2
 if __name__=='__main__':sys.exit(main())

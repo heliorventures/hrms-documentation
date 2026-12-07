@@ -35,7 +35,21 @@ try {
  $calls=$global:SavedReleaseCalls|ConvertTo-Json -Depth 8
  Assert-Test ($calls.Contains('SHA256SUMS')) 'Checksum file not uploaded/verified'
  Assert-Test ($calls.Contains('sha256sum --check')) 'Remote archives not verified'
- Assert-Test ($calls.Contains('cutover-inventory.txt')) 'Inventory not forwarded to deployment'
+ # Inventory and startup helpers travel inside the verified public bundle.
+ $bundles=@(Get-ChildItem -LiteralPath $render -Filter 'release-upload-*.zip')
+ Assert-Test ($bundles.Count -eq 1) 'Expected one reviewed public release bundle'
+ Add-Type -AssemblyName System.IO.Compression.FileSystem
+ $bundle=[IO.Compression.ZipFile]::OpenRead($bundles[0].FullName)
+ try {
+  $members=@($bundle.Entries|ForEach-Object{$_.FullName})
+  foreach($required in @('cutover-inventory.txt','connection-requirements.json','scripts/connection-budget.mjs')) {
+   Assert-Test ($members -contains $required) "Required admission artifact omitted: $required"
+  }
+  Assert-Test (-not ($members|Where-Object{$_ -match '(^|/)(operations|env|secrets|data)/'})) 'Protected runtime files entered release bundle'
+  $reader=[IO.StreamReader]::new($bundle.GetEntry('cutover-inventory.txt').Open())
+  try {$forwarded=$reader.ReadToEnd()} finally {$reader.Dispose()}
+  Assert-Test ($forwarded -eq [IO.File]::ReadAllText($inventory)) 'Inventory bytes changed in release bundle'
+ } finally {$bundle.Dispose()}
  Assert-Test (Test-Path (Join-Path $render 'release.json')) 'Reviewed output directory not forwarded'
  foreach($call in @($global:SavedReleaseCalls|Where-Object{$_.kind -in @('ssh','scp')})) {
   Assert-Test ($call.arguments -contains 'BatchMode=yes') 'Default upload/deploy transport must stay noninteractive'

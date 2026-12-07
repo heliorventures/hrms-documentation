@@ -14,7 +14,17 @@ function run(mode){
   const shell=String.raw`set -euo pipefail
 cd "$TEST_ROOT"
 docker() {
- if [ "$1" = run ]; then case "$*" in *startup-scope.mjs*) cat scope.txt;; esac; return 0; fi
+ if [ "$1" = run ]; then
+  case "$*" in
+   *connection-budget.mjs*)
+    if [ "$TEST_MODE" = capacity-failed ]; then return 42; fi
+    if [ "$TEST_MODE" = capacity-expired ]; then
+     if [ -f capacity-checked ]; then return 42; fi
+     : > capacity-checked
+    fi;;
+   *startup-scope.mjs*) cat scope.txt;;
+  esac; return 0
+ fi
  if [ "$1" = image ]; then
   case "$*" in *io.kabipay.ui.organization-workspace*) if [ "$TEST_MODE" = ui-disabled ]; then printf 'false\n'; else printf 'true\n'; fi;;
   *) printf 'sha256:%s\n' "$TEST_IMAGE";; esac
@@ -34,6 +44,7 @@ docker() {
  fi
  if [ "$1" = compose ]; then
   case "$*" in
+   *' --verify-maintenance-schedules'*) if [ "$TEST_MODE" = scheduler-failed ]; then return 42; fi;;
    *' up '*) printf '%s\n' "$@" > started-args;;
    *' ps '*) for arg; do service="$arg"; done; printf '%s\n' "$service" >> validated; printf 'abcdef123456\n';;
   esac
@@ -45,9 +56,13 @@ sleep() { return 99; }
 export -f docker sleep
 bash "$TEST_SCRIPT" "$TEST_ROOT" "$TEST_ROOT/images" "$TEST_TAG" 0 1 1 organization
 `;
-  const r=spawnSync(process.platform==='win32'?'C:/Program Files/Git/bin/bash.exe':'bash',['--noprofile','--norc','-s'],{input:shell,encoding:'utf8',timeout:60000,windowsHide:true,env:{...process.env,MSYS_NO_PATHCONV:'1',TEST_ROOT:posix(dir),TEST_SCRIPT:posix(process.env.HRMS_RELEASE_TEST_SCRIPT??path.join(root,'release.sh')),TEST_TAG:c.tag,TEST_MODE:mode,TEST_IMAGE:'a'.repeat(64)}});assert.ifError(r.error);
+  // Windows Git Bash starts a native subprocess for each mocked command
+  // substitution. Bound the fixture separately from production readiness.
+  const r=spawnSync(process.platform==='win32'?'C:/Program Files/Git/bin/bash.exe':'bash',['--noprofile','--norc','-s'],{input:shell,encoding:'utf8',timeout:180000,windowsHide:true,env:{...process.env,MSYS_NO_PATHCONV:'1',TEST_ROOT:posix(dir),TEST_SCRIPT:posix(process.env.HRMS_RELEASE_TEST_SCRIPT??path.join(root,'release.sh')),TEST_TAG:c.tag,TEST_MODE:mode,TEST_IMAGE:'a'.repeat(64)}});assert.ifError(r.error);
   if(mode==='inactive'){assert.notEqual(r.status,0);assert.match(r.stderr,/inactive private worker/);assert(!fs.existsSync(path.join(dir,'started-args')));return;}
   if(mode==='ui-disabled'){assert.notEqual(r.status,0);assert.match(r.stderr,/organization workspace/);assert(!fs.existsSync(path.join(dir,'started-args')));return;}
+  if(['capacity-failed','capacity-expired'].includes(mode)){assert.notEqual(r.status,0);assert.match(r.stderr,/connection budget/i);assert(!fs.existsSync(path.join(dir,'started-args')));return;}
+  if(mode==='scheduler-failed'){assert.notEqual(r.status,0);assert.match(r.stderr,/maintenance schedule/i);assert(!fs.existsSync(path.join(dir,'started-args')));return;}
   const args=fs.readFileSync(path.join(dir,'started-args'),'utf8').trim().split('\n');assert.deepEqual(args.slice(args.indexOf('never')+1),scope.active);assert(args.includes('--no-deps'));assert(!args.some(v=>scope.inactive.includes(v)));
   const validated=fs.readFileSync(path.join(dir,'validated'),'utf8').trim().split('\n');assert.deepEqual(validated,scope.active);
   if(['wrong-image','unhealthy','starting'].includes(mode)){assert.notEqual(r.status,0);assert.doesNotMatch(r.stdout,/HRMS containers running/)}else{assert.equal(r.status,0,r.stderr);assert.match(r.stdout,/HRMS containers running/)}
@@ -60,3 +75,7 @@ test('organization release refuses a saved UI image compiled without its workspa
 
 test('running containers with an unhealthy Docker healthcheck cannot pass release validation',()=>run('unhealthy'));
 test('running containers still starting their Docker healthcheck cannot pass release validation',()=>run('starting'));
+test('unverified whole-host connection budget blocks before any application startup',()=>run('capacity-failed'));
+test('missing maintenance schedule migration or grants block before any application startup',()=>run('scheduler-failed'));
+
+test('capacity evidence expiring during preflight blocks immediately before application startup',()=>run('capacity-expired'));

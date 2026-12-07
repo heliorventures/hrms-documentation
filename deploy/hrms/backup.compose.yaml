@@ -3,10 +3,28 @@ services:
   backup-runner:
     build:
       context: ./backup-runner
+      args:
+        POSTGRES_MAJOR: ${BACKUP_POSTGRES_MAJOR:-16}
     image: helior-backup-runner:${KABIPAY_IMAGE_TAG:-helior-001}
     env_file:
       - ./env/backup.env
+    cpus: "0.5"
+    mem_limit: 512m
+    pids_limit: 64
+    security_opt: [no-new-privileges:true]
+    cap_drop: [NET_RAW, SYS_ADMIN]
+    logging:
+      driver: json-file
+      options:
+        max-size: "5m"
+        max-file: "3"
     volumes:
+      - type: bind
+        source: ./backup-protected
+        target: /backup/protected
+        read_only: true
+        bind:
+          create_host_path: false
       - type: bind
         source: ./images
         target: /backup/images
