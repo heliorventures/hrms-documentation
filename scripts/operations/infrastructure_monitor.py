@@ -8,6 +8,7 @@ from monitor_state import heartbeat
 from monitor_observation import connection_observation,write_observation
 from monitor_inventory import compare_boundary,normalize_boundary
 from monitor_attestations import private_coverage,control_coverage
+from monitor_job_checks import continuity_seconds, family
 
 
 def number(value): return type(value) in (int, float) and math.isfinite(value)
@@ -23,13 +24,17 @@ def evaluate(config, data, previous, now):
 
     def sustained(key, active):
         before = previous.get(key, {})
-        valid = number(before.get('at')) and 0 <= now-before['at'] <= 180
-        since = before.get('since', now) if active and valid and before.get('active') is True else now
-        if not number(since) or since > now: since = now
-        samples[key] = dict(at=now, since=since, active=bool(active))
-        return active and now-since >= limits['sustainedSeconds']
+        observed = data.get('jobSchedules', {}).get(family(key), {}).get('observedAt', now)
+        sampled_at = min(now, observed) if number(observed) else now
+        valid = number(before.get('at')) and 0 <= sampled_at-before['at'] <= continuity_seconds(config, family(key))
+        since = before.get('since', sampled_at) if active and valid and before.get('active') is True else sampled_at
+        if not number(since) or since > sampled_at: since = sampled_at
+        samples[key] = dict(at=sampled_at, since=since, active=bool(active))
+        return active and sampled_at-since >= limits['sustainedSeconds']
 
     pg = data.get('postgres')
+    pg_observed = data.get('jobSchedules', {}).get('postgres', {}).get('observedAt', now)
+    pg_sampled_at = min(now, pg_observed) if number(pg_observed) else now
     if not isinstance(pg, dict): add('postgres', 'unknown', 'PG_NOT_OBSERVED')
     elif pg.get('systemId') != inv['systemId'] or pg.get('databases') != sorted(inv['databases']):
         add('postgres', 'critical', 'PG_IDENTITY_MISMATCH')
@@ -81,14 +86,14 @@ def evaluate(config, data, previous, now):
         if len(rows) != 1: add(key, 'critical', 'REQUIRED_SLOT_MISSING'); continue
         row = rows[0]; before = previous.get(key, {})
         meta = {k: row.get(k) for k in ['retainedBytes', 'safeWalBytes', 'walStatus', 'restartLsn', 'confirmedLsn']}
-        comparable = number(before.get('at')) and 0 <= now-before['at'] <= 180 and before.get('activePid') == row.get('activePid')
+        comparable = number(before.get('at')) and 0 <= pg_sampled_at-before['at'] <= continuity_seconds(config, 'postgres') and before.get('activePid') == row.get('activePid')
         feedback = comparable and row.get('replyMicros') is not None and row.get('replyMicros') != before.get('replyMicros')
         current_lsn = lsn(row.get('confirmedLsn')); prior_lsn = lsn(before.get('confirmedLsn'))
         advanced = comparable and current_lsn is not None and prior_lsn is not None and current_lsn > prior_lsn
         meta.update(feedbackChanged=bool(feedback), confirmedPositionAdvanced=bool(advanced),
-                    observationAtUtc=datetime.datetime.fromtimestamp(now, datetime.timezone.utc).isoformat())
-        samples[key] = dict(at=now, activePid=row.get('activePid'), replyMicros=row.get('replyMicros'),
-                            confirmedLsn=row.get('confirmedLsn'), lastProgressAt=now if feedback or advanced or not comparable else before.get('lastProgressAt', now))
+                    observationAtUtc=datetime.datetime.fromtimestamp(pg_sampled_at, datetime.timezone.utc).isoformat())
+        samples[key] = dict(at=pg_sampled_at, activePid=row.get('activePid'), replyMicros=row.get('replyMicros'),
+                            confirmedLsn=row.get('confirmedLsn'), lastProgressAt=pg_sampled_at if feedback or advanced or not comparable else before.get('lastProgressAt', pg_sampled_at))
         if row.get('database') != expected['database'] or row.get('role') != expected['role']:
             add(key, 'critical', 'SLOT_SOURCE_MISMATCH', **meta)
         elif row.get('walStatus') in ['lost', 'unreserved'] or row.get('invalidationReason'):
@@ -104,7 +109,7 @@ def evaluate(config, data, previous, now):
             retained = row['retainedBytes']; safe = row.get('safeWalBytes')
             critical = retained >= limits['walCriticalBytes'] or (number(free) and free > 0 and retained >= free*.5) or (number(safe) and safe <= 0)
             warning = retained >= limits['walWarningBytes'] or (number(free) and free > 0 and retained >= free*.25)
-            stalled = now-samples[key]['lastProgressAt'] >= limits['sustainedSeconds']
+            stalled = pg_sampled_at-samples[key]['lastProgressAt'] >= limits['sustainedSeconds']
             add(key, 'critical' if critical else 'warning' if warning or stalled else 'healthy',
                 'WAL_PRESSURE' if critical or warning else 'CDC_FEEDBACK_NOT_OBSERVED' if stalled else 'OK', **meta)
     for expected in inv['connectors']:
@@ -220,32 +225,48 @@ def evaluate(config, data, previous, now):
     else:
         observed = heartbeat(remote, now, limits['heartbeatMaxAgeSeconds'])
         add('external-heartbeat', 'healthy' if observed['healthy'] else 'critical', observed['code'])
-    observation=connection_observation(pg,inv,now)
+    pg_schedule = data.get('jobSchedules', {}).get('postgres', {})
+    pg_observed_at = pg_schedule.get('observedAt', now)
+    observation=connection_observation(pg,inv,pg_observed_at) if (
+        pg_schedule.get('state', 'default') in ['default', 'observed'] and number(pg_observed_at)) else None
     add('connection-observation','healthy'if observation is not None else'unknown',
         'OK'if observation is not None else'CONNECTION_OBSERVATION_INCOMPLETE')
+    from monitor_job_checks import apply_job_status
+    apply_job_status(checks, samples, previous, data.get('jobSchedules', {}), now)
     status = next(s for s in ['critical', 'unknown', 'warning', 'healthy'] if any(c['status'] == s for c in checks))
     return dict(version=1, kind='hrms_runtime_monitor', runAtUtc=datetime.datetime.fromtimestamp(now, datetime.timezone.utc).isoformat(),
                 status=status, expectedInventory=inv, inventorySha256=config.get('inventorySha256'), checks=checks,
-                samples=samples,connectionObservation=observation, readOnly=True, privateValuesReturned=False, alertDelivery='NOT_VERIFIED')
+                samples=samples,connectionObservation=observation,jobSchedules=data.get('jobSchedules', {}), readOnly=True, privateValuesReturned=False, alertDelivery='NOT_VERIFIED')
 
 
 def run(config, *, collect=None, now=None, observation_output=None):
     from monitor_collectors import Collectors
     from monitor_state import StateStore
+    from job_schedule import configuration_digest
     validate(config)
     now = time.time() if now is None else now
     store = StateStore(config.get('stateDirectory', '/var/lib/hrms-monitor'))
     # Hold one kernel lock over collection/state publication; overlapping CLI runs fail.
     with store.lock():
         previous = store.read(); samples = previous.get('samples', {})
+        config_digest = configuration_digest(config)
         cached = {key.removeprefix('coverage-cache:'): value for key, value in samples.items()
                   if key.startswith('coverage-cache:')}
         cached.update({key.removeprefix('attestation-cache:'):value for key,value in samples.items()if key.startswith('attestation-cache:')})
+        cached['__jobs'] = {key.removeprefix('job-cache:'): value['row'] for key,value in samples.items()
+                            if key.startswith('job-cache:') and isinstance(value, dict) and isinstance(value.get('row'), dict)}
+        cached['__configSha256'] = samples.get('collector-config', {}).get('sha256')
         if'inventory-boundary'in samples:cached['inventoryBoundary']=samples['inventory-boundary']
         data = (collect or Collectors(config).collect)(cached=cached, now=now)
-        result = evaluate(config, data, samples, now)
+        # Changed targets, thresholds or schedules must not inherit old alert
+        # history, just as they must not reuse old collector observations.
+        prior_samples = samples if cached['__configSha256'] == config_digest else {}
+        result = evaluate(config, data, prior_samples, now)
         if observation_output is not None:write_observation(observation_output,result['connectionObservation'])
         next_samples = result.pop('samples')
+        next_samples['collector-config'] = dict(at=now, sha256=config_digest)
+        for name, row in data.get('jobCache', {}).items():
+            next_samples['job-cache:'+name] = dict(at=row['at'], row=row)
         for row in data.get('coverage', []):
             if 'collectedAt' in row:
                 next_samples['coverage-cache:'+row['id']] = dict(at=row['collectedAt'], row=row)

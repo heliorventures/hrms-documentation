@@ -91,13 +91,14 @@ if [ "$start_apps" = 1 ] || [ "$validate_apps" = 1 ]; then
             *) exit 1;;
         esac
     done <<< "$scope"
-    [ "${#services[@]}" -ge 39 ] || exit 1
+    # The canonical validator above owns exact inventory; paused mode has fewer active groups.
+    [ "${#services[@]}" -ge 32 ] || exit 1
     check_inactive_workers() {
         for service in "${inactive_services[@]}"; do
             if ! ids="$(docker ps --filter label=com.docker.compose.project=apps --filter "label=com.docker.compose.service=$service" --format '{{.ID}}')"; then exit 1; fi
-            [ -z "$ids" ] || { echo 'An inactive private worker is running; review its source activation. Nothing is stopped automatically.' >&2; exit 1; }
+            [ -z "$ids" ] || { echo 'An inactive private worker or paused ClickHouse dependent is running; use the owner lifecycle stop before deployment. Nothing is stopped automatically.' >&2; exit 1; }
             if ! ids="$(docker ps --filter "name=^/apps-$service-1$" --format '{{.ID}}')"; then exit 1; fi
-            [ -z "$ids" ] || { echo 'An inactive private worker is running; review its source activation. Nothing is stopped automatically.' >&2; exit 1; }
+            [ -z "$ids" ] || { echo 'An inactive private worker or paused ClickHouse dependent is running; use the owner lifecycle stop before deployment. Nothing is stopped automatically.' >&2; exit 1; }
         done
     }
     check_inactive_workers

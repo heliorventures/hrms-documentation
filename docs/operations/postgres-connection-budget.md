@@ -37,6 +37,8 @@ The first form takes the inner `plan` object from the protected release envelope
 
 Recalculate before adding a tenant, replica, application caller or pool override, and after changing PostgreSQL limits. Capture representative morning activity; a single low current connection count cannot establish a safe maximum. Record both the planned maximum and the observed peak without exporting employee data.
 
+The existing Rust metadata/company pools use zero minimum connections and a 60-second idle timeout. Rendered pool maxima remain pinned and represented in the budget; slower readiness/discovery changes frequency, not capacity. Do not lower pool maxima blindly: watch acquire waits and business latency. The [numeric query profiler](postgres-query-profile.md) can add bounded query-cost evidence without exporting SQL text or changing the server. It does not replace the complete caller inventory, fresh admission observation, or RAM assessment.
+
 ## Deployment order
 
 Apply and verify additive migration `0133_maintenance_schedules` and its exact runtime grants before deploying the new scheduler image. The release runs `--verify-maintenance-schedules` across the configured companies and fails before application startup if enrollment, trigger authority or grants are missing. This mode reads capability metadata; it does not enroll, claim or wake jobs.

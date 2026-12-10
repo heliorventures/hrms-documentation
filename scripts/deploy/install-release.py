@@ -11,7 +11,7 @@ def require(ok,code):
 
 def artifact(name):
  require(isinstance(name,str)and len(name)<=200 and not any(p in ('','.','..')for p in name.split('/')),'UNREVIEWED_ARTIFACT_PATH')
- allowed=name in TOP or name.startswith('scripts/')and name[8:]in HELPERS
+ allowed=name in TOP or name=='config/maintenance-policy.json' or name.startswith('scripts/')and name[8:]in HELPERS
  allowed=allowed or re.fullmatch(r'caddy/[a-z][a-z-]*\.caddy',name)is not None
  allowed=allowed or re.fullmatch(r'config/(?:companies/[a-z]+|ui-[a-z0-9-]+)\.json',name)is not None
  require(allowed,'UNREVIEWED_ARTIFACT_PATH');return name

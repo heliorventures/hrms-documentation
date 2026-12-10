@@ -72,7 +72,7 @@ def maintenance(config,now):
     require(until<=now+datetime.timedelta(hours=24));return until>now
 
 def main():
-    parser=argparse.ArgumentParser();parser.add_argument('--mode',choices=['host','external','infrastructure'],required=True);parser.add_argument('--config',required=True);parser.add_argument('--connection-observation-output');args=parser.parse_args()
+    parser=argparse.ArgumentParser();parser.add_argument('--mode',choices=['host','external','infrastructure'],required=True);parser.add_argument('--config',required=True);parser.add_argument('--connection-observation-output');parser.add_argument('--list-jobs',action='store_true');args=parser.parse_args()
     try:
         if args.mode=='infrastructure':
             from monitor_state import read_protected
@@ -80,6 +80,12 @@ def main():
         else:
             with open(args.config,encoding='utf-8')as stream:raw=stream.read(131073)
         require(len(raw)<=131072);config=json.loads(raw)
+        if args.list_jobs:
+            require(args.mode=='infrastructure' and args.connection_observation_output is None)
+            from monitor_config import validate as validate_infrastructure
+            from job_schedule import inventory
+            validate_infrastructure(config)
+            print(json.dumps(dict(readOnly=True, jobs=inventory(config))));return 0
         if args.mode=='infrastructure':
             from infrastructure_monitor import run
             active=maintenance(config,datetime.datetime.now(datetime.timezone.utc))

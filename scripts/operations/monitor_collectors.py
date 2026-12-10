@@ -278,6 +278,8 @@ class Collectors:
     def attestation(self,row,private):
         proof=self.query(private_sql(row)if private else control_sql(row),row['database'])
         if not isinstance(proof,dict):raise CollectionError()
+        if self.config.get('jobs', {}).get('clickhouse', {}).get('enabled') is False:
+            return proof
         checkpoint=dict(id=row['id'],kind=row['purpose']if private else'control',topic=row['topic'],partition=row['partition'])
         if private:checkpoint.update(scopeId=row['tenantId'],sourceGeneration=row['sourceGeneration'])
         try:proof['checkpoint']=self.checkpoint(checkpoint)
@@ -293,31 +295,63 @@ class Collectors:
         return proof
 
     def collect(self, cached=None, now=None):
+        from job_schedule import FAMILIES, JobSchedules, configuration_digest
+        now = time.time() if now is None else now
+        cached = cached or {}
+        jobs = JobSchedules(self.config.get('jobs', {}), cached.get('__jobs', {}), now, context=self.config)
+        selected = {name for name in FAMILIES if jobs.due(name)}
+        # An explicit cron is its own collection cadence, not a second cache
+        # layered over coverageIntervalSeconds. Unconfigured coverage keeps it.
+        compatible = cached.get('__configSha256') == configuration_digest(self.config)
+        domain_cache = cached if compatible else {}
+        if ('coverage' in selected and
+                'reconciliationCron' in self.config.get('jobs', {}).get('coverage', {})):
+            domain_cache = {}
+        result = {}; durations = {}
+        for name, fields in FAMILIES.items():
+            if name in selected:
+                started = time.monotonic()
+                fresh = self._collect(domain_cache, now, {name})
+                row = {key: fresh[key] for key in fields if key in fresh}
+                durations[name] = round((time.monotonic()-started)*1000, 3)
+                jobs.record(name, row, durations[name])
+                result.update(row)
+            else:
+                result.update(jobs.observation(name))
+        result['jobSchedules'] = {name: jobs.metadata(name) for name in FAMILIES}
+        for name, duration in durations.items(): result['jobSchedules'][name]['durationMs'] = duration
+        result['jobCache'] = jobs.cache
+        return result
+
+    def _collect(self, cached, now, selected):
         now = time.time() if now is None else now
         result = {}; inv = self.config['inventory']
         def attempt(key, callback):
             try: result[key] = callback()
             except Exception: pass  # The evaluator names the exact absent expected check.
-        attempt('postgres', self.postgres); attempt('host', self.host)
-        attempt('clickhouse', self.clickhouse)
+        if 'postgres' in selected: attempt('postgres', self.postgres)
+        if 'host' in selected: attempt('host', self.host)
+        if 'clickhouse' in selected: attempt('clickhouse', self.clickhouse)
         for field, items, collect in [('containers', inv['containers'], self.container),
                                        ('connectors', inv['connectors'], self.connector),
                                        ('groups', inv['groups'], self.group),
                                        ('checkpoints', inv.get('checkpoints', []), self.checkpoint)]:
+            family = {'groups': 'kafka', 'checkpoints': 'clickhouse'}.get(field, field)
+            if family not in selected: continue
             result[field] = []
             for item in items:
                 try: result[field].append(collect(item))
                 except Exception: pass
         result['coverage'] = []
         cached = cached or {}
-        if 'metadataDatabase'in inv:
+        if 'coverage' in selected and 'metadataDatabase'in inv:
             prior=cached.get('inventoryBoundary',{})
             if 0<=now-prior.get('at',-1e20)<self.config.get('coverageIntervalSeconds',300):
                 result['inventoryBoundary']=dict(prior['row'],at=prior['at'])
             else:
                 try:result['inventoryBoundary']=dict(self.query(boundary_sql(inv['databases']),inv['metadataDatabase']),at=now)
                 except Exception:pass
-        for expected in inv['coverage']:
+        for expected in inv['coverage'] if 'coverage' in selected else []:
             prior = cached.get(expected['id'], {})
             if 0 <= now-prior.get('at', -1e20) < self.config.get('coverageIntervalSeconds', 300):
                 result['coverage'].append(prior['row']); continue
@@ -327,7 +361,7 @@ class Collectors:
             except Exception: pass
         result['attestations']=[]
         for domain,private in [('controlCoverage',False),('privateCoverage',True)]:
-            for expected in inv.get(domain,[]):
+            for expected in inv.get(domain,[]) if 'coverage' in selected else []:
                 key=domain+':'+expected['id'];prior=cached.get(key,{})
                 if 0<=now-prior.get('at',-1e20)<self.config.get('coverageIntervalSeconds',300):
                     result['attestations'].append(prior['row']);continue
@@ -335,7 +369,7 @@ class Collectors:
                 except Exception:pass
         for key, filename in [('backup', 'backupManifestFile'), ('restore', 'restoreReceiptFile'),
                                ('externalHeartbeat', 'externalHeartbeatFile')]:
-            if filename not in self.config: continue
+            if 'receipts' not in selected or filename not in self.config: continue
             try:
                 raw = read_protected(self.config[filename]); result[key] = json.loads(raw)
                 if key == 'backup': result['backupSha256'] = hashlib.sha256(raw).hexdigest()

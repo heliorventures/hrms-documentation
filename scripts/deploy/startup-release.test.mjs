@@ -6,9 +6,15 @@ function run(mode){
  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'hrms-startup-'));
  try{
   const c=JSON.parse(fs.readFileSync(path.join(root,'../../deploy/hrms/manifest.example.json')));c.databasePools.applicationBudget=120;c.companies=Array.from({length:5},(_,i)=>({id:`00000000-0000-4000-8000-00000000000${i+1}`,slug:`company-${i+1}`,clientJwtKeyId:`company-${i+1}-v1`,publicHost:`company-${i+1}.${c.tenantBaseDomain}`,privateFilesPath:`${c.appDir}/data/company-${i+1}/private-files`}));c.privateHistoryCompanyIds=c.companies.slice(0,3).map(v=>v.id);
+  if(mode.startsWith('paused'))c.clickhouseMode='paused';
   const files=render(c),release=JSON.parse(files['release.json']),composition=JSON.parse(files['compose.json']),scope=validateStartup(release,composition,files['startup-services.txt'],JSON.parse(files['compose-active.json']));
   const directories=c.companies.map((_,i)=>path.join(dir,'data-'+i));directories.forEach(d=>fs.mkdirSync(d));files['private-files.txt']=directories.map(posix).join('\n')+'\n';files['finance-checks.txt']='';files['release.sha256']=Object.entries(files).filter(([n])=>n!=='release.sha256').map(([n,b])=>createHash('sha256').update(b).digest('hex')+'  '+n).join('\n')+'\n';
   for(const[n,b]of Object.entries(files)){fs.mkdirSync(path.dirname(path.join(dir,n)),{recursive:true});fs.writeFileSync(path.join(dir,n),b)}
+  if(mode==='fenced'){
+   fs.writeFileSync(path.join(dir,'config/clickhouse-lifecycle-state.json'),JSON.stringify({version:1,phase:'paused'}),{mode:0o600});
+   const fence=spawnSync(process.execPath,[path.join(root,'startup-scope.mjs'),dir],{encoding:'utf8'});
+   assert.equal(fence.status,1);assert.match(fence.stderr,/startup scope/);return;
+  }
   fs.mkdirSync(path.join(dir,'scripts'));fs.copyFileSync(path.join(root,'check-inventory.sh'),path.join(dir,'scripts/check-inventory.sh'));const receipt=operator.checkRegistry(operator.readRelease(dir),c.companies.map(v=>({id:v.id,subdomain:v.slug,status:'ACTIVE',is_deleted:false})));fs.writeFileSync(path.join(dir,'cutover-inventory.txt'),receipt);
   fs.writeFileSync(path.join(dir,'scope.txt'),scope.all.map(n=>[scope.active.includes(n)?'active':'inactive',n,composition.services[n].image].join('|')).join('\n')+'\n');
   const shell=String.raw`set -euo pipefail
@@ -32,6 +38,7 @@ docker() {
  fi
  if [ "$1" = ps ]; then
   if [ "$TEST_MODE" = inactive ]; then case "$*" in *service=private-audit-company-4*) printf 'abcdef123456\n';; esac; fi
+  if [ "$TEST_MODE" = paused-running ]; then case "$*" in *service=history-worker*) printf 'abcdef123456\n';; esac; fi
   return 0
  fi
  if [ "$1" = inspect ]; then
@@ -59,7 +66,7 @@ bash "$TEST_SCRIPT" "$TEST_ROOT" "$TEST_ROOT/images" "$TEST_TAG" 0 1 1 organizat
   // Windows Git Bash starts a native subprocess for each mocked command
   // substitution. Bound the fixture separately from production readiness.
   const r=spawnSync(process.platform==='win32'?'C:/Program Files/Git/bin/bash.exe':'bash',['--noprofile','--norc','-s'],{input:shell,encoding:'utf8',timeout:180000,windowsHide:true,env:{...process.env,MSYS_NO_PATHCONV:'1',TEST_ROOT:posix(dir),TEST_SCRIPT:posix(process.env.HRMS_RELEASE_TEST_SCRIPT??path.join(root,'release.sh')),TEST_TAG:c.tag,TEST_MODE:mode,TEST_IMAGE:'a'.repeat(64)}});assert.ifError(r.error);
-  if(mode==='inactive'){assert.notEqual(r.status,0);assert.match(r.stderr,/inactive private worker/);assert(!fs.existsSync(path.join(dir,'started-args')));return;}
+  if(mode==='inactive'||mode==='paused-running'){assert.notEqual(r.status,0);assert.match(r.stderr,/inactive private worker|paused ClickHouse dependent/);assert(!fs.existsSync(path.join(dir,'started-args')));return;}
   if(mode==='ui-disabled'){assert.notEqual(r.status,0);assert.match(r.stderr,/organization workspace/);assert(!fs.existsSync(path.join(dir,'started-args')));return;}
   if(['capacity-failed','capacity-expired'].includes(mode)){assert.notEqual(r.status,0);assert.match(r.stderr,/connection budget/i);assert(!fs.existsSync(path.join(dir,'started-args')));return;}
   if(mode==='scheduler-failed'){assert.notEqual(r.status,0);assert.match(r.stderr,/maintenance schedule/i);assert(!fs.existsSync(path.join(dir,'started-args')));return;}
@@ -79,3 +86,6 @@ test('unverified whole-host connection budget blocks before any application star
 test('missing maintenance schedule migration or grants block before any application startup',()=>run('scheduler-failed'));
 
 test('capacity evidence expiring during preflight blocks immediately before application startup',()=>run('capacity-expired'));
+test('native paused release starts only exact API UI source inbox and capture selection',()=>run('paused'));
+test('native paused release refuses a still-running ClickHouse consumer',()=>run('paused-running'));
+test('owner pause fence rejects an enabled startup even with otherwise valid artifacts',()=>run('fenced'));

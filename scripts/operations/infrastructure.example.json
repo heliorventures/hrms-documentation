@@ -3,6 +3,10 @@
   "timeoutSeconds": 5,
   "deadlineSeconds": 35,
   "coverageIntervalSeconds": 300,
+  "jobs": {
+    "host": {"enabled": true, "reconciliationCron": "* * * * *", "maxAgeSeconds": 120},
+    "coverage": {"enabled": true, "reconciliationCron": "*/5 * * * *", "maxAgeSeconds": 600}
+  },
   "postgresContainer": "postgres",
   "stateDirectory": "/var/lib/hrms-monitor",
   "diskPath": "/var/lib/docker",

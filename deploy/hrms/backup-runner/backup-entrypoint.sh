@@ -5,30 +5,22 @@ if [[ "$#" -gt 0 ]]; then
   exec "$@"
 fi
 
+export BACKUP_CRON="${BACKUP_CRON-0 2 * * *}"
+export BACKUP_TIMEZONE="${BACKUP_TIMEZONE-Asia/Kolkata}"
+export BACKUP_RUN_ON_STARTUP="${BACKUP_RUN_ON_STARTUP-false}"
+export BACKUP_SCHEDULE_ENABLED="${BACKUP_SCHEDULE_ENABLED-false}"
+export BACKUP_SCHEDULE_REVIEWED="${BACKUP_SCHEDULE_REVIEWED-false}"
+
+python3 /usr/local/lib/hrms-backup/backup_schedule.py
+export TZ="${BACKUP_TIMEZONE}"
+
 mkdir -p /backup/work /backup/rclone /run/backup-runner /var/log
-
-BACKUP_CRON="${BACKUP_CRON:-0 2 * * *}"
-BACKUP_TIMEZONE="${BACKUP_TIMEZONE:-Asia/Kolkata}"
-BACKUP_RUN_ON_STARTUP="${BACKUP_RUN_ON_STARTUP:-false}"
-
-if [[ -f "/usr/share/zoneinfo/${BACKUP_TIMEZONE}" ]]; then
-  cp "/usr/share/zoneinfo/${BACKUP_TIMEZONE}" /etc/localtime
-  echo "${BACKUP_TIMEZONE}" > /etc/timezone
-else
-  echo "WARN: timezone '${BACKUP_TIMEZONE}' not found; using container default timezone" >&2
-fi
+cp "/usr/share/zoneinfo/${BACKUP_TIMEZONE}" /etc/localtime
+echo "${BACKUP_TIMEZONE}" > /etc/timezone
 
 if [[ "${BACKUP_SCHEDULE_ENABLED:-false}" != "true" ]]; then
   echo "Backup schedule inactive; operator duplicate-schedule/capacity review is required before activation"
   exec tail -f /dev/null
-fi
-if [[ "${BACKUP_SCHEDULE_REVIEWED:-false}" != "true" ]]; then
-  echo "ERROR: BACKUP_SCHEDULE_REVIEWED=true is required after existing schedules and source budgets are reviewed" >&2
-  exit 1
-fi
-if [[ "$BACKUP_CRON" == *$'\n'* || "$BACKUP_CRON" == *$'\r'* || ! "$BACKUP_CRON" =~ ^[0-9\*/,-]+[[:space:]][0-9\*/,-]+[[:space:]][0-9\*/,-]+[[:space:]][0-9\*/,-]+[[:space:]][0-9\*/,-]+$ ]]; then
-  echo "ERROR: BACKUP_CRON must contain five numeric cron fields" >&2
-  exit 1
 fi
 export -p > /run/backup-runner/container.env
 chmod 600 /run/backup-runner/container.env

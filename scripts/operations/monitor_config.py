@@ -24,7 +24,9 @@ def validate(config):
         'version', 'timeoutSeconds', 'deadlineSeconds', 'inventorySha256', 'postgresContainer',
         'inventory', 'stateDirectory', 'diskPath', 'connectTls', 'kafka', 'backupManifestFile',
         'restoreReceiptFile', 'externalHeartbeatFile', 'coverageIntervalSeconds',
-        'maintenanceUntilUtc', 'thresholds', 'clickhouse'})
+        'maintenanceUntilUtc', 'thresholds', 'clickhouse', 'jobs'})
+    from job_schedule import validate_jobs
+    validate_jobs(config.get('jobs', {}))
     require(type(config.get('version')) is int and config['version'] == 1)
     for name, low, high, default in [('timeoutSeconds', 1, 30, 5), ('deadlineSeconds', 1, 40, 35),
                                      ('coverageIntervalSeconds', 60, 3600, 300)]:

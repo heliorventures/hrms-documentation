@@ -89,6 +89,30 @@ All numeric thresholds can be overridden through `thresholds`: `hostWarningPerce
 
 ## Local execution and shared connection observation
 
+### Independent job controls
+
+The protected configuration accepts optional `jobs` entries for exactly `postgres`, `host`, `containers`, `connectors`, `kafka`, `clickhouse`, `coverage` and `receipts`. Each entry requires boolean `enabled`; optional `reconciliationCron` is a five-field numeric **UTC** cron expression, and optional `maxAgeSeconds` is 60–86,400. Omitted entries preserve existing cadence. For example:
+
+```json
+{"jobs":{"coverage":{"enabled":true,"reconciliationCron":"*/10 * * * *","maxAgeSeconds":600},"clickhouse":{"enabled":false}}}
+```
+
+Lists, ranges and wildcard/range steps are supported; Sunday is 0 or 7. Macros, names, shell syntax, single-value steps, reversed/out-of-range fields and impossible calendars are rejected. DOM/DOW use traditional cron OR when both fields are restricted, otherwise AND. No local timezone or daylight-saving interpretation is involved. The existing one-minute timer is the admission clock: the current matching minute runs at most once, missed slots are skipped, and a cron does not create a new daemon or catch-up burst. Keep timer cadence no slower than the desired cron resolution.
+
+Disabled families perform no family collection and report `MONITOR_JOB_DISABLED`, never healthy. Disabling the ClickHouse family also suppresses ClickHouse reads inside owner attestations. Coverage has independent PostgreSQL queries, so disabling `postgres` alone does not disable the `coverage` family. Explicit cron observations are cached until their maximum age, retaining original timestamps. Default cache ages are 120 seconds (routine families) and 600 seconds (coverage); change these only alongside reviewed freshness and alert objectives. An expired or absent scheduled sample is unknown, and a configuration change invalidates the cache. A failed scheduled collection does not reuse a prior successful sample. Cached data never refreshes the connection-budget observation timestamp or extends sustained-memory evidence.
+
+For explicit cron schedules, sustained-pressure and CDC-feedback history connects consecutive valid observations only within `maxAgeSeconds`; default schedules retain their 180-second continuity bound. Set freshness to cover the intended observation interval and expected timer jitter (for example, a five-minute schedule with a 360-second maximum age). Longer schedules also delay detection until the next fresh observation. Expired, disabled or unknown observations, gaps beyond the bound, and configuration changes break alert continuity. Cached repeats never advance the alert clock. This evaluation reuses existing observations and adds no database queries, polling or processes.
+
+Changing configuration affects the next one-shot invocation; it does not stop ClickHouse or business workers. A paused ClickHouse lifecycle and monitoring on/off are separate controls. Keep PostgreSQL/WAL, Kafka retention/lag and host disk checks active during a pause. Disabling them removes evidence, not load or backlog.
+
+Print effective family rules and attempt limits without collection, Docker access or a database connection:
+
+```sh
+python3 /opt/hrms-monitor/check_runtime.py --mode infrastructure --config /etc/hrms-monitor/infrastructure.json --list-jobs
+```
+
+This reads and validates the protected local configuration only. See [job-inventory.md](job-inventory.md) for business maintenance, readiness, backup and browser refresh activity. These controls do not replace protocol heartbeats, row-level admission or delivery retries.
+
 After privately preparing reviewed configuration, run once without installing a timer:
 
 ```sh

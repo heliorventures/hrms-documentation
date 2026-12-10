@@ -7,6 +7,8 @@ import {applyLifecycleHealth} from './lifecycle-health.mjs';
 import {privateActivation,startupScope,activeCompose} from './startup-scope.mjs';
 import {applyTenantEmail} from './tenant-email.mjs';
 import {pinPoolLimits,applicationRequirements} from './connection-budget.mjs';
+import {maintenancePolicy,applyMaintenancePolicy} from './maintenance-policy.mjs';
+import {databaseLoad,applyDatabaseLoad} from './database-load.mjs';
 
 const tenantServices = {employee:4013, leave:4014, attendance:4015, payroll:4016, tax:4017,
   benefits:4018, expense:4019, recruitment:4020, performance:4021, lms:4022, succession:4023,
@@ -20,8 +22,11 @@ function host(value) { required(typeof value==='string' && hostPattern.test(valu
 function safePath(value) { required(typeof value==='string' && /^\/[a-zA-Z0-9_./-]+$/.test(value) && !value.split('/').includes('..'), 'Invalid absolute deployment path'); return path.posix.normalize(value).replace(/\/$/,''); }
 
 export function validate(config) {
+  maintenancePolicy(config?.maintenancePolicy);
+  databaseLoad(config?.databaseLoad);
   required(config && config.version===1 && config.mode==='organization' && config.applicationLayout==='shared', 'This release requires the shared company layout; use previous artifacts for rollback');
   required(config.emailRuntimeEnabled===undefined||typeof config.emailRuntimeEnabled==='boolean','Email runtime switch must be boolean');
+  required(config.clickhouseMode===undefined||['enabled','paused'].includes(config.clickhouseMode),'ClickHouse mode must be enabled or paused');
   required(!Object.keys(config).some(key=>/email|smtp|password|credential|keyring/i.test(key)&&key!=='emailRuntimeEnabled'),'Email secret/configuration values do not belong in the public manifest');
   required(/^[a-zA-Z0-9_.-]+$/.test(config.tag??''), 'Invalid image tag');
   const appDir=safePath(config.appDir??'/opt/apps/hrms');
@@ -60,7 +65,7 @@ export function validate(config) {
     storage.push(tenantFiles);
   }
   const privateHistoryCompanyIds=privateActivation(config.companies,config.privateHistoryCompanyIds);
-  return {...config,emailRuntimeEnabled:config.emailRuntimeEnabled??false,privateHistoryCompanyIds,appDir,platformDir,appNetwork:network,apiHost:config.apiHost??config.publicHost};
+  return {...config,clickhouseMode:config.clickhouseMode??'enabled',emailRuntimeEnabled:config.emailRuntimeEnabled??false,privateHistoryCompanyIds,appDir,platformDir,appNetwork:network,apiHost:config.apiHost??config.publicHost};
 }
 
 // One route grammar with an explicit operator or bound company plane.
@@ -142,10 +147,13 @@ export function render(input) {
   services['private-operator-audit']={...worker('private-operator-audit','private/worker'),networks:['organization'],environment:{NODE_EXTRA_CA_CERTS:'/run/secrets/clickhouse-ca.crt',PRIVATE_EVENT_BINDING_FILE:'/etc/organization/operator-audit-binding.json',KABIPAY_PRIVATE_EVENT_KEYS_FILE:'/run/secrets/keys.json'}};
   files['required-tenants.txt']=c.companies.map(v=>v.id).sort().join(',')+'\n';
   shareCompanyServices(c,files,services,networks,tenantServices,commandServices,publicRoutes);
+  applyMaintenancePolicy(c,files,services);
   applyTenantEmail(c,files,services);
   pinPoolLimits({services},c.databasePools);
+  applyDatabaseLoad(services,c.databaseLoad);
   applyLifecycleHealth(services,tenantServices);
-  const scope=startupScope(c.companies,c.privateHistoryCompanyIds,services);
+  const scope=startupScope(c.companies,c.privateHistoryCompanyIds,services,c.clickhouseMode);
+  for(const name of scope.inactive)services[name].profiles=[scope.privateInactive.includes(name)?'inactive-private-history':'paused-clickhouse'];
   files['startup-services.txt']=scope.active.join('\n')+'\n';
   const composition={name:'apps',services,networks};
   files['compose.json']=JSON.stringify(composition,null,2)+'\n';
@@ -153,7 +161,7 @@ export function render(input) {
   files['connection-requirements.json']=JSON.stringify(applicationRequirements(activeCompose(composition,scope.active),c.companies),null,2)+'\n';
   files['release.json']=JSON.stringify({version:1,tag:c.tag,mode:c.mode,tenantBaseDomain:c.tenantBaseDomain,
     applicationLayout:c.applicationLayout,databasePools:c.databasePools,serviceKeyIds:c.serviceKeyIds,
-    privateHistoryCompanyIds:scope.privateHistoryCompanyIds,activeServices:scope.active,
+    clickhouseMode:c.clickhouseMode,privateHistoryCompanyIds:scope.privateHistoryCompanyIds,activeServices:scope.active,
     companyBindings:c.companies.map(({id,slug,publicHost})=>({id,slug,publicHost})),
     artifacts:[...Object.keys(files),'release.json','release.sha256'],services:Object.keys(services),publicHosts:[c.apiHost,...c.companies.map(v=>v.publicHost)]},null,2);
   files['release.sha256']=Object.entries(files).map(([name,content])=>createHash('sha256').update(content).digest('hex')+'  '+name).join('\n')+'\n';

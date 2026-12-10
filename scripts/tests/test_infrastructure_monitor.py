@@ -248,6 +248,8 @@ class MonitorTests(unittest.TestCase):
         collector = Collectors(c, run=lambda *args, **kw: '{}')
         collector.query = lambda *args: (_ for _ in ()).throw(AssertionError('must use cache'))
         prior = dict(o=dict(at=1000, row=dict(id='o', markerId='m', sourceMarkerAt='1970-01-01T00:16:00Z')))
+        from job_schedule import configuration_digest
+        prior['__configSha256'] = configuration_digest(c)
         self.assertEqual(collector.collect(cached=prior, now=1100)['coverage'][0]['sourceMarkerAt'], '1970-01-01T00:16:00Z')
 
     def test_config_rejects_arbitrary_adapter_commands_and_unbounded_inventory(self):

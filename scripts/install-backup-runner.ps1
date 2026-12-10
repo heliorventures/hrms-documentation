@@ -25,7 +25,7 @@ if ($SshIdentityFile -and -not (Test-Path -LiteralPath $SshIdentityFile -PathTyp
 $ProjectDocumentationDir=Split-Path -Parent $PSScriptRoot
 $BackupRunnerDir=Join-Path $ProjectDocumentationDir 'deploy/hrms/backup-runner'
 $ComposeTemplate=Join-Path $ProjectDocumentationDir 'deploy/hrms/backup.compose.yaml'
-$RunnerFiles=@('Dockerfile','backup-entrypoint.sh','backup-now.sh','fleet_backup.py','pg_backend.py','isolated_restore.py')
+$RunnerFiles=@('Dockerfile','backup-entrypoint.sh','backup-now.sh','fleet_backup.py','pg_backend.py','isolated_restore.py','backup_schedule.py')
 foreach ($name in $RunnerFiles) {
     if (-not (Test-Path -LiteralPath (Join-Path $BackupRunnerDir $name) -PathType Leaf)) { throw "Missing backup runner file: $name" }
 }
